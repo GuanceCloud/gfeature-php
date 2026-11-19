@@ -1,0 +1,296 @@
+<?php
+
+declare(strict_types=1);
+
+namespace GFeature\Tests;
+
+use GFeature\Config;
+use GFeature\GFeatureProvider;
+use GFeature\HttpResponse;
+use GFeature\Mode;
+use GFeature\ProviderState;
+use GFeature\TelemetryConfig;
+use GFeature\TrackingEvent;
+use OpenFeature\implementation\flags\Attributes;
+use OpenFeature\implementation\flags\EvaluationContext;
+use OpenFeature\OpenFeatureAPI;
+use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Metrics\MeterInterface;
+use OpenTelemetry\API\Metrics\MeterProviderInterface;
+use OpenTelemetry\API\Trace\TracerInterface;
+use OpenTelemetry\API\Trace\TracerProviderInterface;
+use PHPUnit\Framework\TestCase;
+
+final class ProviderTest extends TestCase
+{
+    public function testSignedRawInitialSnapshotPreservesJsonObjectTypes(): void
+    {
+        $payload = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/cache-roundtrip.json');
+        self::assertIsString($payload);
+        $vector = json_decode($payload, false, flags: JSON_THROW_ON_ERROR);
+        $snapshot = json_encode($vector->snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $publicKey = base64_decode($vector->publicKeyBase64, true);
+        self::assertIsString($publicKey);
+        $provider = new GFeatureProvider(new Config(
+            project: 'integrity', environment: 'test', initialSnapshot: $snapshot,
+            trustedSigningKeys: [$vector->keyId => $publicKey], requireSignedSnapshots: true,
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+        try {
+            self::assertSame(1, $provider->diagnostics()->revision);
+            self::assertFalse($provider->resolveBooleanValue('enabled', false)->getValue());
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    public function testProviderResolvesAllTypes(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $snapshot['flags']['text'] = ['key' => 'text', 'type' => 'string', 'enabled' => true, 'offVariant' => 'value', 'variants' => ['value' => 'hello']];
+        $snapshot['flags']['object'] = ['key' => 'object', 'type' => 'object', 'enabled' => true, 'offVariant' => 'value', 'variants' => ['value' => ['answer' => 42]]];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot));
+        self::assertTrue($provider->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'))->getValue());
+        self::assertSame('hello', $provider->resolveStringValue('text', 'fallback')->getValue());
+        self::assertSame(0, $provider->resolveIntegerValue('disabled', 99)->getValue());
+        self::assertSame(0, $provider->resolveIntegerValue('disabled', 9_007_199_254_740_992)->getValue());
+        self::assertSame(0.0, $provider->resolveFloatValue('disabled', 99.0)->getValue());
+        self::assertSame(['answer' => 42], $provider->resolveObjectValue('object', [])->getValue());
+        self::assertNotEmpty($provider->getHooks());
+        self::assertSame(ProviderState::READY, $provider->diagnostics()->state);
+        $provider->shutdown();
+        self::assertSame(ProviderState::NOT_READY, $provider->diagnostics()->state);
+        self::assertNotNull($provider->resolveBooleanValue('rollout', false)->getError());
+        foreach ([
+            fn () => $provider->refresh(),
+            fn () => $provider->checkHealth(),
+            fn () => $provider->updateTrustedSigningKeys([]),
+            fn () => $provider->consumeSseOnce(),
+        ] as $operation) {
+            try {
+                $operation();
+                self::fail('operation after shutdown succeeded');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('shut down', $error->getMessage());
+            }
+        }
+        $provider->track('closed');
+        self::assertSame('track', $provider->diagnostics()->lastErrorOperation);
+    }
+
+    public function testShutdownIsTerminal(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $provider = new GFeatureProvider(new Config(
+            'conformance', 'test', initialSnapshot: $snapshot,
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+        $provider->shutdown();
+
+        $this->expectExceptionMessage('provider is shut down');
+        $provider->initialize();
+    }
+
+    public function testIntegerResolutionRejectsFractionalNumbers(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $snapshot['flags']['huge'] = [
+            'key' => 'huge',
+            'type' => 'number',
+            'enabled' => true,
+            'offVariant' => 'value',
+            'variants' => ['value' => 1.5],
+        ];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        $details = $provider->resolveIntegerValue('huge', 17);
+
+        self::assertSame(17, $details->getValue());
+        self::assertNotNull($details->getError());
+    }
+
+    public function testNonInteroperableContextNumbersReturnInvalidContext(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        foreach ([NAN, INF, 9_007_199_254_740_992] as $value) {
+            $details = $provider->resolveBooleanValue(
+                'rollout', false,
+                new EvaluationContext('user-3', new Attributes(['value' => $value])),
+            );
+            self::assertFalse($details->getValue());
+            self::assertNotNull($details->getError());
+        }
+        $unicode = $provider->resolveBooleanValue(
+            'rollout', false,
+            new EvaluationContext('user-3', new Attributes(['value' => "\xED\xA0\x80"])),
+        );
+        self::assertNotNull($unicode->getError());
+        $unicodeKey = $provider->resolveBooleanValue(
+            'rollout', false,
+            new EvaluationContext('user-3', new Attributes(["\xED\xA0\x80" => true])),
+        );
+        self::assertNotNull($unicodeKey->getError());
+        $unicodeTarget = $provider->resolveBooleanValue(
+            'rollout', false, new EvaluationContext("\xED\xA0\x80"),
+        );
+        self::assertNotNull($unicodeTarget->getError());
+
+        $shared = [0];
+        for ($level = 0; $level < 17; ++$level) {
+            $shared = [$shared, $shared];
+        }
+        $oversized = $provider->resolveBooleanValue(
+            'rollout', false,
+            new EvaluationContext('user-3', new Attributes(['value' => $shared])),
+        );
+        self::assertNotNull($oversized->getError());
+        $provider->shutdown();
+    }
+
+    public function testProviderWorksThroughOpenFeatureApi(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        $api = OpenFeatureAPI::getInstance();
+        $api->setProvider($provider);
+        $client = $api->getClient();
+        self::assertTrue($client->getBooleanValue('rollout', false, new EvaluationContext('user-3')));
+    }
+
+    public function testRemoteHealthAndDynamicToken(): void
+    {
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            new HttpResponse(204, [], ''),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"variant":"on","reason":"TARGETING_MATCH","metadata":{"revision":7}}'),
+        ];
+        $calls = 0;
+        $provider = new GFeatureProvider(new Config(
+            project: 'remote',
+            environment: 'test',
+            endpoint: 'https://flags.example.test',
+            mode: Mode::REMOTE_OFREP,
+            httpTransport: $transport,
+            tokenSource: function () use (&$calls): string { return 'token-' . ++$calls; },
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+        $result = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1', new Attributes(['country' => 'SG'])));
+        self::assertTrue($result->getValue());
+        self::assertSame('on', $result->getVariant());
+        self::assertSame('token-1', $transport->requests[0][2]['X-Token']);
+        self::assertSame('token-2', $transport->requests[1][2]['X-Token']);
+    }
+
+    public function testRemoteCodeDefaultPreservesCallerIntegerRange(): void
+    {
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            new HttpResponse(204, [], ''),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","reason":"DEFAULT"}'),
+        ];
+        $provider = new GFeatureProvider(new Config(
+            project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
+            mode: Mode::REMOTE_OFREP, httpTransport: $transport,
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+        $fallback = 9_007_199_254_740_992;
+        $details = $provider->resolveIntegerValue('remote', $fallback, new EvaluationContext('user-1'));
+        self::assertSame($fallback, $details->getValue());
+        self::assertNull($details->getError());
+    }
+
+    public function testRemoteExplicitNullIsNotTreatedAsMissingValue(): void
+    {
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            new HttpResponse(204, [], ''),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":null,"reason":"TARGETING_MATCH"}'),
+        ];
+        $provider = new GFeatureProvider(new Config(
+            project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
+            mode: Mode::REMOTE_OFREP, httpTransport: $transport,
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+
+        $details = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
+        self::assertFalse($details->getValue());
+        self::assertNotNull($details->getError());
+    }
+
+    public function testMalformedRemoteControlFieldsFailClosed(): void
+    {
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            new HttpResponse(204, [], ''),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"metadata":"bad"}'),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"errorCode":{"bad":1}}'),
+        ];
+        $provider = new GFeatureProvider(new Config(
+            project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
+            mode: Mode::REMOTE_OFREP, httpTransport: $transport,
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+
+        $metadata = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
+        self::assertFalse($metadata->getValue());
+        self::assertNotNull($metadata->getError());
+        $errorCode = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
+        self::assertFalse($errorCode->getValue());
+        self::assertNotNull($errorCode->getError());
+    }
+
+    public function testInjectedTelemetryProvidersRemainApplicationOwned(): void
+    {
+        $ownership = (object) ['shutdowns' => 0];
+        $tracerProvider = new class($ownership) implements TracerProviderInterface {
+            public function __construct(public object $ownership) {}
+            public function getTracer(string $name, ?string $version = null, ?string $schemaUrl = null, iterable $attributes = []): TracerInterface
+            {
+                return Globals::tracerProvider()->getTracer($name, $version, $schemaUrl, $attributes);
+            }
+            public function shutdown(): void { ++$this->ownership->shutdowns; }
+        };
+        $meterProvider = new class($ownership) implements MeterProviderInterface {
+            public function __construct(public object $ownership) {}
+            public function getMeter(string $name, ?string $version = null, ?string $schemaUrl = null, iterable $attributes = []): MeterInterface
+            {
+                return Globals::meterProvider()->getMeter($name, $version, $schemaUrl, $attributes);
+            }
+            public function shutdown(): void { ++$this->ownership->shutdowns; }
+        };
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(tracerProvider: $tracerProvider, meterProvider: $meterProvider)));
+        $provider->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'));
+        $provider->shutdown();
+        self::assertSame(0, $ownership->shutdowns);
+    }
+
+    public function testTrackingUsesNormalizedContextAndApplicationHandler(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $captured = null;
+        $provider = new GFeatureProvider(new Config(
+            project: 'conformance',
+            environment: 'test',
+            initialSnapshot: $snapshot,
+            trackingHandler: function (TrackingEvent $event) use (&$captured): void { $captured = $event; },
+            telemetry: new TelemetryConfig(disabled: true),
+        ));
+        $provider->track(
+            'checkout',
+            new EvaluationContext('user-7', new Attributes(['plan' => 'pro'])),
+            12.5,
+            ['currency' => 'SGD'],
+        );
+
+        self::assertInstanceOf(TrackingEvent::class, $captured);
+        self::assertSame('checkout', $captured->name);
+        self::assertSame('user-7', $captured->targetingKey);
+        self::assertSame('pro', $captured->context['plan']);
+        self::assertSame(12.5, $captured->value);
+        self::assertSame('SGD', $captured->attributes['currency']);
+        $provider->track('invalid', value: NAN);
+        self::assertSame('checkout', $captured->name);
+        self::assertSame('track', $provider->diagnostics()->lastErrorOperation);
+    }
+}

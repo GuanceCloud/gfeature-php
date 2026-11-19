@@ -1,0 +1,7 @@
+parameters:
+  level: 8
+  phpVersion: 80100
+  paths:
+    - src
+  tmpDir: /tmp/gfeature-phpstan-cache
+  treatPhpDocTypesAsCertain: false
