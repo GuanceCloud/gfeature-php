@@ -5,8 +5,14 @@ snapshot and OFREP contracts. It targets PHP 8.1+,
 `open-feature/sdk` 2.2.x, OpenFeature specification 0.5.1, snapshot schema 1,
 evaluator 1, and integrity 1.
 
-The package is built from this checkout. Its Composer package
-name is `gfeature/openfeature-provider`.
+In your PHP application, register the SDK's GitHub repository with Composer
+and install its main branch. Composer records the selected commit in your
+application's `composer.lock`. The Git identity used by Composer needs read access.
+
+```sh
+composer config repositories.gfeature git git@github.com:GuanceCloud/gfeature-php.git
+composer require gfeature/openfeature-provider:dev-main
+```
 
 **Guance platform integration requires OpenTelemetry export to DataKit.**
 Enable the OpenTelemetry SDK through Composer autoload before registering
@@ -22,11 +28,10 @@ can also prepare this setup in Composer project mode.
 
 ### 1. Install GFeature and OpenTelemetry
 
-From the repository root, install the GFeature dependencies and add the
-OpenTelemetry SDK, OTLP exporters, and HTTP transport dependencies:
+In the same application, add the OpenTelemetry SDK, OTLP exporters and HTTP
+transport used by the example.
 
 ```bash
-composer install --no-dev
 composer require open-telemetry/sdk open-telemetry/exporter-otlp php-http/guzzle7-adapter
 ```
 
@@ -91,7 +96,7 @@ exporter appends `/v1/traces` and `/v1/metrics` to the shared `/otel` base path.
 
 ### Read your first flag
 
-Save this as `php/demo.php`. The OpenTelemetry SDK uses the `OTEL_*` settings
+Save this as `demo.php` next to your application's `composer.json`. The OpenTelemetry SDK uses the `OTEL_*` settings
 above to initialize the OTLP trace and metric exporters before GFeature reads
 the first flag.
 
@@ -132,7 +137,7 @@ try {
 }
 ```
 
-Run `php demo.php` from `php/`. The SDK flushes its exporters at process exit.
+Run `php demo.php` from the application directory. The SDK flushes its exporters at process exit.
 
 ### Verify the evaluation
 
@@ -161,7 +166,7 @@ GFeature signals. See the [Beacon PHP deployment guide](https://github.com/beaco
 
 Beacon's installer supports PHP 8.2–8.4. Project mode requires Composer, PHP's
 ZIP extension, and write access to the target INI and extension directories.
-From the `php/` directory, download the installer and target the PHP binary
+From the application directory, download the installer and target the PHP binary
 used to run the quickstart. Project mode updates this project's Composer files.
 
 ```bash
@@ -247,10 +252,15 @@ SHA-256/JCS checksums, and Ed25519 signatures. Use `Snapshot::fromJson()` for
 signed wire data so empty objects remain distinct from empty arrays. The SDK
 verifies and evaluates the same document. Polling is cooperative: a due
 refresh runs before an evaluation. For realtime updates in a long-running PHP
-process, run the blocking SSE worker explicitly:
+process, run the blocking SSE worker explicitly. Capture the stop flag by
+reference so the worker sees changes made by the application's signal handler.
 
 ```php
-$provider->runSseWorker(fn (): bool => $stopping);
+$stopping = false;
+// The application's signal handler sets $stopping to true.
+$provider->runSseWorker(function () use (&$stopping): bool {
+    return $stopping;
+});
 ```
 
 For a signed `initialSnapshot`, pass the original JSON string or a
