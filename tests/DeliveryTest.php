@@ -11,6 +11,7 @@ use GFeature\ProviderState;
 use GFeature\ProviderEvent;
 use GFeature\SnapshotSource;
 use GFeature\TelemetryConfig;
+use OpenFeature\implementation\flags\EvaluationContext;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
@@ -138,10 +139,12 @@ final class DeliveryTest extends TestCase
     public function testSseRefreshCacheAndRevisionImmutability(): void
     {
         $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $published = self::revision($base, 2, 'snapshot-2', 2);
+        unset($published['flags']['rollout']);
         $transport = new FakeHttpTransport();
         $transport->responses = [
             self::response(self::revision($base, 1, 'snapshot-1', 1)),
-            self::response(self::revision($base, 2, 'snapshot-2', 2)),
+            self::response($published),
             self::response(self::revision($base, 2, 'changed-etag', 3)),
         ];
         $transport->streams = ["id: 2\nevent: snapshot\ndata: {\"revision\":2,\"etag\":\"snapshot-2\"}\n\n"];
@@ -168,7 +171,7 @@ final class DeliveryTest extends TestCase
             self::assertSame('SSE stream closed', $error->getMessage());
         }
         self::assertSame(2, $provider->diagnostics()->revision);
-        self::assertSame([['flagsChanged' => ['disabled'], 'revision' => 2]], $changed);
+        self::assertSame([['flagsChanged' => ['disabled', 'rollout'], 'revision' => 2]], $changed);
         self::assertSame('1', $transport->requests[1][2]['Last-Event-ID']);
         try {
             $provider->refresh();
@@ -184,6 +187,10 @@ final class DeliveryTest extends TestCase
         $cached = new GFeatureProvider(new Config('conformance', 'test', cacheDir: $writerConfig->cacheDir, telemetry: new TelemetryConfig(disabled: true)));
         self::assertSame(ProviderState::STALE, $cached->diagnostics()->state);
         self::assertSame(SnapshotSource::CACHE, $cached->diagnostics()->snapshotSource);
+        $removed = $cached->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'));
+        self::assertFalse($removed->getValue());
+        self::assertNull($removed->getVariant());
+        self::assertSame('FLAG_NOT_FOUND', $removed->getError()?->getResolutionErrorCode()->getValue());
         $cached->shutdown();
         foreach (glob($writerConfig->cacheDir . '/*') ?: [] as $file) {
             unlink($file);

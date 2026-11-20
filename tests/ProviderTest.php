@@ -229,6 +229,8 @@ final class ProviderTest extends TestCase
         $transport->responses = [
             new HttpResponse(204, [], ''),
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"variant":"on","reason":"TARGETING_MATCH","metadata":{"revision":7}}'),
+            new HttpResponse(503, [], '{"errorCode":"GENERAL"}'),
+            new HttpResponse(200, [], '{"key":"remote","value":false,"variant":"off","reason":"SPLIT"}'),
         ];
         $calls = 0;
         $provider = new GFeatureProvider(new Config(
@@ -243,8 +245,22 @@ final class ProviderTest extends TestCase
         $result = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1', new Attributes(['country' => 'SG'])));
         self::assertTrue($result->getValue());
         self::assertSame('on', $result->getVariant());
+        $other = new EvaluationContext('user-2');
+        $failed = $provider->resolveBooleanValue('remote', false, $other);
+        self::assertFalse($failed->getValue());
+        self::assertNull($failed->getVariant());
+        self::assertSame('GENERAL', $failed->getError()?->getResolutionErrorCode()->getValue());
+        $recovered = $provider->resolveBooleanValue('remote', true, $other);
+        self::assertFalse($recovered->getValue());
+        self::assertSame('off', $recovered->getVariant());
+        self::assertNull($recovered->getError());
+        self::assertCount(4, $transport->requests);
         self::assertSame('token-1', $transport->requests[0][2]['X-Token']);
-        self::assertSame('token-2', $transport->requests[1][2]['X-Token']);
+        foreach (['user-1', 'user-2', 'user-2'] as $index => $subject) {
+            [, , $headers, $body] = $transport->requests[$index + 1];
+            self::assertSame($subject, json_decode($body, true, flags: JSON_THROW_ON_ERROR)['context']['targetingKey']);
+            self::assertSame('token-' . ($index + 2), $headers['X-Token']);
+        }
     }
 
     public function testRemoteCodeDefaultPreservesCallerIntegerRange(): void
