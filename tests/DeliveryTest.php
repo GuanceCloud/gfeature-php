@@ -146,7 +146,7 @@ final class DeliveryTest extends TestCase
         ];
         $transport->streams = ["id: 2\nevent: snapshot\ndata: {\"revision\":2,\"etag\":\"snapshot-2\"}\n\n"];
         $cacheDir = sys_get_temp_dir() . '/gfeature-php-' . bin2hex(random_bytes(8));
-        $provider = new GFeatureProvider(new Config(
+        $writerConfig = new Config(
             project: 'conformance',
             environment: 'test',
             endpoint: 'https://flags.example.test',
@@ -155,7 +155,8 @@ final class DeliveryTest extends TestCase
             refreshIntervalMs: 3_600_000,
             jitterRatio: 0,
             telemetry: new TelemetryConfig(disabled: true),
-        ));
+        );
+        $provider = new GFeatureProvider($writerConfig);
         $changed = [];
         $stale = [];
         $provider->addEventListener(ProviderEvent::CONFIGURATION_CHANGED, function (array $details) use (&$changed): void { $changed[] = $details; });
@@ -180,13 +181,14 @@ final class DeliveryTest extends TestCase
         self::assertStringContainsString('immutable content', $stale[0]['message']);
         $provider->shutdown();
 
-        $cached = new GFeatureProvider(new Config('conformance', 'test', cacheDir: $cacheDir, telemetry: new TelemetryConfig(disabled: true)));
+        $cached = new GFeatureProvider(new Config('conformance', 'test', cacheDir: $writerConfig->cacheDir, telemetry: new TelemetryConfig(disabled: true)));
         self::assertSame(ProviderState::STALE, $cached->diagnostics()->state);
         self::assertSame(SnapshotSource::CACHE, $cached->diagnostics()->snapshotSource);
         $cached->shutdown();
-        foreach (glob($cacheDir . '/*') ?: [] as $file) {
+        foreach (glob($writerConfig->cacheDir . '/*') ?: [] as $file) {
             unlink($file);
         }
+        rmdir($writerConfig->cacheDir);
         rmdir($cacheDir);
     }
 

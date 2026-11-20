@@ -7,6 +7,32 @@ namespace GFeature;
 final class SnapshotNormalizer
 {
     /**
+     * Preserve numeric keys when encoding PHP maps as JSON objects.
+     * @param array<string, mixed> $snapshot
+     * @return array<string, mixed>
+     */
+    public static function withVariantObjects(array $snapshot, bool $wireMaps = false): array
+    {
+        if ($wireMaps && is_array($snapshot['segments'] ?? null) && array_is_list($snapshot['segments'])) {
+            $snapshot['segments'] = (object) $snapshot['segments'];
+        }
+        if (!is_array($snapshot['flags'] ?? null)) return $snapshot;
+        foreach ($snapshot['flags'] as $key => $flag) {
+            if (!is_array($flag)) continue;
+            if ($wireMaps && is_array($flag['metadata'] ?? null) && array_is_list($flag['metadata'])) {
+                $snapshot['flags'][$key]['metadata'] = (object) $flag['metadata'];
+            }
+            $variants = $flag['variants'] ?? null;
+            if (is_array($variants) && array_is_list($variants)) {
+                $snapshot['flags'][$key]['variants'] = (object) $variants;
+            }
+        }
+
+        if ($wireMaps && array_is_list($snapshot['flags'])) $snapshot['flags'] = (object) $snapshot['flags'];
+        return $snapshot;
+    }
+
+    /**
      * @param array<string, mixed> $source
      * @return array<string, mixed>
      */
@@ -19,6 +45,12 @@ final class SnapshotNormalizer
             'environment' => $source['environment'] ?? '',
             'revision' => $source['revision'] ?? 0,
         ];
+        foreach (['schemaVersion', 'evaluatorVersion', 'revision'] as $key) {
+            $value = $result[$key];
+            if (is_float($value) && abs($value) <= 9_007_199_254_740_991 && floor($value) === $value) {
+                $result[$key] = (int) $value;
+            }
+        }
         self::optional($result, $source, 'etag');
         self::optional($result, $source, 'generatedAt');
         if (isset($source['segments']) && is_array($source['segments']) && $source['segments'] !== []) {
@@ -54,12 +86,13 @@ final class SnapshotNormalizer
         if (!is_array($value)) {
             return $value;
         }
+        $variants = $value['variants'] ?? null;
         $result = [
             'key' => $value['key'] ?? '',
             'type' => $value['type'] ?? '',
             'enabled' => $value['enabled'] ?? false,
             'offVariant' => $value['offVariant'] ?? '',
-            'variants' => $value['variants'] ?? null,
+            'variants' => $variants instanceof \stdClass ? (array) $variants : $variants,
         ];
         self::normalizedList($result, $value, 'prerequisites', self::normalizePrerequisite(...));
         self::normalizedList($result, $value, 'rules', self::normalizeRule(...));
@@ -117,7 +150,14 @@ final class SnapshotNormalizer
 
     private static function normalizeAllocation(mixed $value): mixed
     {
-        return is_array($value) ? ['variant' => $value['variant'] ?? '', 'weight' => $value['weight'] ?? 0] : $value;
+        if (!is_array($value)) {
+            return $value;
+        }
+        $weight = $value['weight'] ?? 0;
+        if (is_float($weight) && $weight >= 0 && $weight <= 10_000 && floor($weight) === $weight) {
+            $weight = (int) $weight;
+        }
+        return ['variant' => $value['variant'] ?? '', 'weight' => $weight];
     }
 
     private static function normalizeIntegrity(mixed $value): mixed

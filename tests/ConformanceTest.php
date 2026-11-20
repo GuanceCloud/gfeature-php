@@ -16,18 +16,108 @@ use PHPUnit\Framework\TestCase;
 
 final class ConformanceTest extends TestCase
 {
+    public function testWireMapsRejectListsAndAcceptNumericObjectKeys(): void
+    {
+        $flag = (object) ['key' => '0', 'type' => 'string', 'enabled' => true,
+            'offVariant' => 'B', 'variants' => (object) ['B' => 'B'], 'metadata' => (object) []];
+        $valid = ['schemaVersion' => 1, 'evaluatorVersion' => 1, 'revision' => 1,
+            'project' => 'shop', 'environment' => 'test', 'flags' => (object) ['0' => $flag],
+            'segments' => (object) ['0' => (object) ['key' => '0', 'included' => ['buyer']]]];
+        self::assertSame('B', Snapshot::fromJson(json_encode($valid, JSON_THROW_ON_ERROR))->evaluate('0', '', [])->variant);
+        foreach (['segments', 'flags', 'metadata'] as $field) {
+            $bad = $valid;
+            if ($field === 'metadata') {
+                $bad['flags'] = (object) ['0' => (object) array_merge((array) $flag, ['metadata' => []])];
+            } else {
+                $bad[$field] = array_values((array) $bad[$field]);
+            }
+            try {
+                Snapshot::fromJson(json_encode($bad, JSON_THROW_ON_ERROR));
+                self::fail("accepted a JSON list for {$field}");
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString("{$field} must be a JSON object", $error->getMessage());
+            }
+        }
+    }
+
+    public function testPercentageMustBeAJsonArray(): void
+    {
+        $snapshot = '{"schemaVersion":1,"evaluatorVersion":1,"revision":1,"project":"shop","environment":"test",
+            "flags":{"checkout":{"key":"checkout","type":"string","enabled":true,"offVariant":"A",
+            "variants":{"A":"old","B":"new"},"rules":[{"id":"offer","percentage":[{"variant":"B","weight":10000}]}]}}}';
+        $allocation = '{"variant":"B","weight":10000}';
+        $result = Snapshot::fromJson($snapshot)->evaluate('checkout', 'old', ['targetingKey' => 'buyer']);
+        self::assertSame('B', $result->variant);
+        foreach (['0', 'treatment'] as $key) {
+            $invalid = str_replace('[' . $allocation . ']', '{"' . $key . '":' . $allocation . '}', $snapshot);
+            try {
+                Snapshot::fromJson($invalid);
+                self::fail('accepted a percentage object');
+            } catch (InvalidArgumentException $error) {
+                self::assertStringContainsString('percentage must be a JSON array', $error->getMessage());
+            }
+        }
+    }
+
+    public function testTargetListsAndPrerequisitesRequireWireArrays(): void
+    {
+        $json = '{"schemaVersion":1,"evaluatorVersion":1,"revision":1,"project":"shop","environment":"test",
+            "segments":{"buyers":{"key":"buyers","included":["buyer"],"excluded":["guest"]}},
+            "flags":{"gate":{"key":"gate","type":"boolean","enabled":true,"offVariant":"on","variants":{"on":true}},
+            "checkout":{"key":"checkout","type":"string","enabled":true,"offVariant":"A","variants":{"A":"old","B":"new"},
+            "prerequisites":[{"flagKey":"gate","variant":"on"}],"rules":[{"id":"offer","segment":"buyers","serve":{"variant":"B"}}]}}}';
+        self::assertSame('B', Snapshot::fromJson($json)->evaluate('checkout', 'old', ['targetingKey' => 'buyer'])->variant);
+        foreach (['"buyer"' => 'included', '"guest"' => 'excluded', '{"flagKey":"gate","variant":"on"}' => 'prerequisites'] as $value => $field) {
+            foreach (['0', 'member'] as $key) {
+                $invalid = str_replace('[' . $value . ']', '{"' . $key . '":' . $value . '}', $json);
+                try {
+                    Snapshot::fromJson($invalid);
+                    self::fail("accepted a JSON object for {$field}");
+                } catch (InvalidArgumentException $error) {
+                    self::assertStringContainsString("{$field} must be a JSON array", $error->getMessage());
+                }
+            }
+        }
+    }
+
     public function testSharedEvaluatorVectors(): void
     {
-        $vectors = self::json('/testdata/evaluator-v1/vectors.json');
-        $snapshot = new Snapshot($vectors['snapshot']);
-        foreach ($vectors['cases'] as $case) {
-            $result = $snapshot->evaluate($case['flagKey'], $case['defaultValue'], $case['context'], new DateTimeImmutable($case['now']));
+        $payload = file_get_contents(dirname(__DIR__) . '/testdata/evaluator-v1/vectors.json');
+        self::assertIsString($payload);
+        $wire = json_decode($payload, flags: JSON_THROW_ON_ERROR);
+        $cases = json_decode($payload, true, flags: JSON_THROW_ON_ERROR)['cases'];
+        $snapshot = Snapshot::fromJson(json_encode($wire->snapshot, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($cases as $index => $case) {
+            $context = (array) $wire->cases[$index]->context;
+            $result = $snapshot->evaluate($case['flagKey'], $case['defaultValue'], $context, new DateTimeImmutable($case['now']));
             self::assertSame($case['expected']['value'], $result->value, $case['name']);
             self::assertSame($case['expected']['variant'] ?? null, $result->variant, $case['name']);
             self::assertSame($case['expected']['reason'], $result->reason, $case['name']);
             self::assertSame($case['expected']['errorCode'] ?? '', $result->errorCode, $case['name']);
             self::assertSame($case['expected']['ruleId'] ?? null, $result->metadata['gfeature.rule_id'] ?? null, $case['name']);
         }
+    }
+
+    public function testSegmentOperandsKeepTheirJsonShapeAcrossReadsAndRefreshes(): void
+    {
+        $source = [
+            'schemaVersion' => 1, 'evaluatorVersion' => 1, 'project' => 'demo', 'environment' => 'test', 'revision' => 1,
+            'segments' => ['eligible' => ['key' => 'eligible', 'conditions' => [
+                ['attribute' => 'profile', 'operator' => 'equals', 'value' => (object) []],
+            ]]],
+            'flags' => ['checkout' => ['key' => 'checkout', 'type' => 'boolean', 'enabled' => true,
+                'offVariant' => 'off', 'variants' => ['off' => false, 'on' => true],
+                'rules' => [['id' => 'experiment', 'segment' => 'eligible', 'serve' => ['variant' => 'on']]],
+            ]],
+        ];
+        $snapshot = new Snapshot($source);
+        $copy = $snapshot->data();
+        $copy['segments']['eligible']['conditions'][0]['value']->tier = 'pro';
+        self::assertTrue($snapshot->evaluate('checkout', false, ['profile' => (object) []])->value);
+        self::assertFalse($snapshot->evaluate('checkout', false, ['profile' => []])->value);
+        self::assertSame([], Revision::changedFlags($snapshot, Snapshot::fromJson($snapshot->toJson())));
+        $source['segments']['eligible']['conditions'][0]['value'] = [];
+        self::assertSame(['checkout'], Revision::changedFlags($snapshot, new Snapshot($source)));
     }
 
     public function testSharedIntegrityVector(): void
@@ -40,6 +130,20 @@ final class ConformanceTest extends TestCase
         self::assertSame($vector['expectedSignature'], $sealed['integrity']['signature']);
         $keyPair = sodium_crypto_sign_seed_keypair($seed);
         (new Snapshot($sealed))->verify([$vector['keyId'] => sodium_crypto_sign_publickey($keyPair)], true);
+    }
+
+    public function testNumericVariantNamesRemainObjectKeysWhenSealed(): void
+    {
+        $source = self::json('/testdata/integrity-v1/vector.json')['snapshot'];
+        $source['flags']['enabled']['offVariant'] = '0';
+        $source['flags']['enabled']['variants'] = [false, true];
+        $snapshot = new Snapshot($source);
+        $sealed = Integrity::seal($snapshot->data());
+        $wire = json_encode($sealed, JSON_THROW_ON_ERROR);
+        self::assertInstanceOf(\stdClass::class, json_decode($wire)->flags->enabled->variants);
+        $restored = Snapshot::fromJson($wire);
+        $restored->verify([], false);
+        self::assertSame('0', $restored->evaluate('enabled', true)->variant);
     }
 
     public function testSignedNumericVariantIsBoundToTheEvaluatedValue(): void

@@ -21,7 +21,7 @@ final class Snapshot
             if (!SnapshotValidator::withinJsonBudget($source)) {
                 throw new InvalidArgumentException('snapshot exceeds JSON node or interoperability limits');
             }
-            $source = Jcs::wireJson($source);
+            $source = Jcs::wireJson(SnapshotNormalizer::withVariantObjects($source, wireMaps: true));
         }
         if ($document !== null) {
             if (!SnapshotValidator::validJson($document)) {
@@ -37,6 +37,11 @@ final class Snapshot
         if (!$document instanceof \stdClass) {
             throw new InvalidArgumentException('snapshot must be a JSON object');
         }
+        foreach (['flags', 'segments'] as $field) {
+            if (property_exists($document, $field) && !$document->{$field} instanceof \stdClass) {
+                throw new InvalidArgumentException("snapshot {$field} must be a JSON object");
+            }
+        }
         JsonDuplicateKeys::reject($source);
         $decoded = json_decode($source, true, 129, JSON_THROW_ON_ERROR);
         if (!is_array($decoded) || !SnapshotValidator::withinJsonBudget($decoded)) {
@@ -45,7 +50,73 @@ final class Snapshot
         SnapshotShape::validate($decoded);
         $this->data = SnapshotNormalizer::normalize($decoded);
         SnapshotValidator::validate($this->data);
+        // Associative decoding collapses {} and [] (and objects with numeric keys).
+        // Keep JSON operands in their original shape for rule and segment matching.
+        foreach ($this->data['segments'] ?? [] as $key => $segment) {
+            $wireSegment = $document->segments->{$key};
+            foreach (['included', 'excluded'] as $list) {
+                if (isset($wireSegment->{$list}) && !is_array($wireSegment->{$list})) {
+                    throw new InvalidArgumentException("segment {$list} must be a JSON array");
+                }
+            }
+            if (isset($segment['conditions'])) {
+                $this->data['segments'][$key]['conditions'] = self::withWireOperands(
+                    $segment['conditions'], $wireSegment->conditions
+                );
+            }
+        }
+        $wireFlags = (array) $document->flags;
+        foreach ($this->data['flags'] as $key => $flag) {
+            $wireFlag = $wireFlags[$key];
+            if (property_exists($wireFlag, 'metadata') && !$wireFlag->metadata instanceof \stdClass) {
+                throw new InvalidArgumentException('flag metadata must be a JSON object');
+            }
+            if (!$wireFlag->variants instanceof \stdClass) {
+                throw new InvalidArgumentException("flag {$key} variants must be a JSON object");
+            }
+            if (isset($wireFlag->prerequisites) && !is_array($wireFlag->prerequisites)) {
+                throw new InvalidArgumentException('flag prerequisites must be a JSON array');
+            }
+            $wireRules = $wireFlag->rules ?? [];
+            if (!is_array($wireRules)) {
+                throw new InvalidArgumentException('flag rules must be a JSON array');
+            }
+            foreach ($flag['rules'] ?? [] as $i => $rule) {
+                if (isset($wireRules[$i]->percentage) && !is_array($wireRules[$i]->percentage)) {
+                    throw new InvalidArgumentException('rule percentage must be a JSON array');
+                }
+                if (isset($rule['conditions'])) {
+                    $this->data['flags'][$key]['rules'][$i]['conditions'] = self::withWireOperands(
+                        $rule['conditions'], $wireRules[$i]->conditions
+                    );
+                }
+            }
+        }
         $this->document = $document;
+    }
+
+    /**
+     * @param array<int, array<string, mixed>> $conditions
+     * @return array<int, array<string, mixed>>
+     */
+    private static function withWireOperands(array $conditions, mixed $wire): array
+    {
+        if (!is_array($wire)) {
+            throw new InvalidArgumentException('conditions must be a JSON array');
+        }
+        foreach ($conditions as $index => $condition) {
+            if (array_key_exists('value', $condition)) {
+                $conditions[$index]['value'] = $wire[$index]->value;
+            }
+            if (array_key_exists('values', $condition)) {
+                if (!is_array($wire[$index]->values)) {
+                    throw new InvalidArgumentException('condition values must be a JSON array');
+                }
+                $conditions[$index]['values'] = $wire[$index]->values;
+            }
+        }
+
+        return $conditions;
     }
 
     public static function fromJson(string $payload): self
@@ -56,7 +127,15 @@ final class Snapshot
     /** @return array<string, mixed> */
     public function data(): array
     {
-        return $this->data;
+        // Callers may edit the returned conditions. Keep the verified document private.
+        $data = $this->data;
+        array_walk_recursive($data, static function (mixed &$value): void {
+            if ($value instanceof \stdClass) {
+                $value = json_decode(Jcs::wireJson($value), false, 129, JSON_THROW_ON_ERROR);
+            }
+        });
+
+        return SnapshotNormalizer::withVariantObjects($data);
     }
 
     public function project(): string

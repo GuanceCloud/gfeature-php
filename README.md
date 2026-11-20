@@ -1,11 +1,11 @@
 # GFeature PHP Provider
 
 `gfeature/openfeature-provider` is the PHP OpenFeature Provider for GFeature's
-snapshot and OFREP contracts. Version `0.1.0-alpha.1` targets PHP 8.1+,
+snapshot and OFREP contracts. It targets PHP 8.1+,
 `open-feature/sdk` 2.2.x, OpenFeature specification 0.5.1, snapshot schema 1,
 evaluator 1, and integrity 1.
 
-The Alpha package is built from this checkout. Its planned Composer package
+The package is built from this checkout. Its Composer package
 name is `gfeature/openfeature-provider`.
 
 **Guance platform integration requires OpenTelemetry export to DataKit.**
@@ -157,7 +157,7 @@ overrides the shared endpoint and must include the full metrics path.
 Use the installer in **project mode** so Beacon and application code share
 the OpenTelemetry SDK. The default standalone installation uses a private SDK.
 In that mode, configure the application's own SDK as shown above to export
-GFeature signals. See the [Beacon PHP deployment guide](https://github.com/beacon-observability/beacon-php/blob/v1.3.1/docs/standalone.md#advanced-composer-project-integration).
+GFeature signals. See the [Beacon PHP deployment guide](https://github.com/beacon-observability/beacon-php/blob/HEAD/docs/standalone.md#advanced-composer-project-integration).
 
 Beacon's installer supports PHP 8.2–8.4. Project mode requires Composer, PHP's
 ZIP extension, and write access to the target INI and extension directories.
@@ -166,7 +166,7 @@ used to run the quickstart. Project mode updates this project's Composer files.
 
 ```bash
 curl --fail --location --output /tmp/beacon-setup.php \
-  https://github.com/beacon-observability/beacon-php/releases/download/v1.3.1/beacon-setup.php
+  https://github.com/beacon-observability/beacon-php/releases/latest/download/beacon-setup.php
 php /tmp/beacon-setup.php --mode=project --project="$PWD" \
   --php-bin="$(command -v php)" --components=auto
 php /tmp/beacon-setup.php doctor --mode=project --project="$PWD" \
@@ -189,6 +189,54 @@ send a request that evaluates a flag. Application-owned SDK setups can supply
 tracer and meter providers through GFeature's `TelemetryConfig` and manage
 their own export and shutdown.
 [OpenTelemetry PHP SDK configuration](https://opentelemetry.io/docs/languages/php/sdk/)
+
+### OpenTelemetry fields
+
+The instrumentation scope is `gfeature-php`. GFeature attaches
+`gfeature.project`, `gfeature.environment`, `gfeature.mode`, and
+`feature_flag.provider.name` to its metrics and spans. Your application
+sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
+
+| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| --- | --- | --- | --- |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
+| Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
+| SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
+| SSE event | `gfeature.sse.events` counter | — | `gfeature.sse.event_type` |
+| OpenFeature hook | `gfeature.hook.invocations` counter | — | `gfeature.hook.stage`, `gfeature.flag_key` |
+| `track()` | `gfeature.tracking.events` counter | — | `gfeature.tracking.name`, `gfeature.outcome` |
+
+For A/B reporting, repeated evaluations by the same user each increment
+`gfeature.evaluations`. Each `track` call that reaches the provider increments
+`gfeature.tracking.events` by one with its tracking name and outcome. To count
+payments by group or sum revenue, pass the evaluated variant and payment
+value to your business analytics through the tracking handler.
+Call `$provider->track('checkout_completed', $context, 19.0, ['currency' => 'EUR'])`
+to pass a payment value and attributes to the PHP handler.
+
+**Flag evaluation attributes** are present on both evaluation metrics and
+the `gfeature.evaluate` span when a resolution is recorded.
+
+| OTLP attributes | Example value |
+| --- | --- |
+| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
+| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
+| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `gfeature.outcome` | `success` or `error` |
+| `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
+
+The snapshot refresh, health check, and SSE connection spans carry the
+common attributes. Their outcome is on the metrics. Failed operations set
+the span error status and record an exception.
+SSE events, hooks, and tracking calls contribute counters in PHP.
+
+In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+For evaluation counts per flag and variant, group by the extracted tags
+`feature_flag_key` and `feature_flag_result_variant` when they are available.
+DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
+`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
+See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
 
 ## Evaluation modes and advanced configuration
 

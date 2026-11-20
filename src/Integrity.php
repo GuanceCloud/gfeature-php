@@ -65,6 +65,7 @@ final class Integrity
             $result['generatedAt'] = gmdate('Y-m-d\TH:i:s\Z');
         }
         SnapshotValidator::validate($result);
+        $result = SnapshotNormalizer::withVariantObjects($result, wireMaps: true);
         $digest = hash('sha256', self::canonicalPayload($result), true);
         $integrity = [
             'algorithm' => 'sha256',

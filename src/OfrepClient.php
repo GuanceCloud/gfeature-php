@@ -57,6 +57,9 @@ final class OfrepClient
         if (($result['key'] ?? null) !== $flagKey) {
             return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation returned an invalid flag key');
         }
+        if (!array_key_exists('value', $result) && (isset($result['variant']) || !in_array($result['reason'] ?? '', ['', 'DEFAULT', 'UNKNOWN'], true))) {
+            return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation selected a result without a value');
+        }
         if (array_key_exists('value', $result) && !SnapshotValidator::validJson($result['value'])) {
             return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote value is not interoperable JSON');
         }

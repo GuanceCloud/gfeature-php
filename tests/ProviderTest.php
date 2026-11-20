@@ -15,6 +15,7 @@ use OpenFeature\implementation\flags\Attributes;
 use OpenFeature\implementation\flags\EvaluationContext;
 use OpenFeature\OpenFeatureAPI;
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Metrics\CounterInterface;
 use OpenTelemetry\API\Metrics\MeterInterface;
 use OpenTelemetry\API\Metrics\MeterProviderInterface;
 use OpenTelemetry\API\Trace\TracerInterface;
@@ -23,6 +24,52 @@ use PHPUnit\Framework\TestCase;
 
 final class ProviderTest extends TestCase
 {
+    public function testNativeDatesMatchUtcTargetingStrings(): void
+    {
+        $literal = '2026-01-01T08:00:00.120+08:00';
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $seen = [];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot,
+            trackingHandler: static function (TrackingEvent $event) use (&$seen): void { $seen = $event->context; }));
+        try {
+            $provider->track('paid', new EvaluationContext('member', new Attributes([
+                'whole' => new \DateTimeImmutable('2026-01-01T00:00:00Z'),
+                'fraction' => new \DateTime($literal), 'literal' => $literal,
+            ])));
+            self::assertSame('2026-01-01T00:00:00Z', $seen['whole']);
+            self::assertSame('2026-01-01T00:00:00.12Z', $seen['fraction']);
+            self::assertSame($literal, $seen['literal']);
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    public function testNumericVariantNamesSurviveSnapshotLoading(): void
+    {
+        $json = '{"schemaVersion":1,"evaluatorVersion":1,"project":"shop","environment":"test","revision":1,
+            "flags":{"checkout":{"key":"checkout","type":"string","enabled":true,"offVariant":"0",
+            "variants":{"0":"control","1":"treatment"},
+            "rules":[{"id":"experiment","percentage":[{"variant":"1","weight":10000}]}]}}}';
+        foreach ([$json, json_decode($json, true, flags: JSON_THROW_ON_ERROR)] as $source) {
+            $provider = new GFeatureProvider(new Config('shop', 'test', initialSnapshot: $source));
+            try {
+                $control = $provider->resolveStringValue('checkout', 'fallback');
+                self::assertSame('control', $control->getValue());
+                self::assertSame('0', $control->getVariant());
+                $treatment = $provider->resolveStringValue('checkout', 'fallback', new EvaluationContext('buyer'));
+                self::assertSame('treatment', $treatment->getValue());
+                self::assertSame('1', $treatment->getVariant());
+                self::assertSame('SPLIT', $treatment->getReason());
+            } finally {
+                $provider->shutdown();
+            }
+        }
+        $this->expectException(\InvalidArgumentException::class);
+        new GFeatureProvider(new Config('shop', 'test', initialSnapshot: str_replace(
+            '{"0":"control","1":"treatment"}', '["control","treatment"]', $json
+        )));
+    }
+
     public function testSignedRawInitialSnapshotPreservesJsonObjectTypes(): void
     {
         $payload = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/cache-roundtrip.json');
@@ -39,6 +86,25 @@ final class ProviderTest extends TestCase
         try {
             self::assertSame(1, $provider->diagnostics()->revision);
             self::assertFalse($provider->resolveBooleanValue('enabled', false)->getValue());
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    public function testNestedObjectAndListSelectDifferentGroupsThroughProvider(): void
+    {
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $snapshot['flags']['strict-context']['rules'] = [[
+            'id' => 'has-profile',
+            'conditions' => [['attribute' => 'account', 'operator' => 'equals', 'value' => ['profile' => (object) []]]],
+            'serve' => ['variant' => 'on'],
+        ]];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot));
+        try {
+            $withProfile = new EvaluationContext('member', new Attributes(['account' => ['profile' => (object) []]]));
+            $withList = new EvaluationContext('member', new Attributes(['account' => ['profile' => []]]));
+            self::assertSame('on', $provider->resolveBooleanValue('strict-context', false, $withProfile)->getVariant());
+            self::assertSame('off', $provider->resolveBooleanValue('strict-context', false, $withList)->getVariant());
         } finally {
             $provider->shutdown();
         }
@@ -187,6 +253,7 @@ final class ProviderTest extends TestCase
         $transport->responses = [
             new HttpResponse(204, [], ''),
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","reason":"DEFAULT"}'),
+            new HttpResponse(200, [], '{"key":"remote","reason":"SPLIT","variant":"B"}'),
         ];
         $provider = new GFeatureProvider(new Config(
             project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
@@ -197,6 +264,10 @@ final class ProviderTest extends TestCase
         $details = $provider->resolveIntegerValue('remote', $fallback, new EvaluationContext('user-1'));
         self::assertSame($fallback, $details->getValue());
         self::assertNull($details->getError());
+        $missing = $provider->resolveIntegerValue('remote', $fallback, new EvaluationContext('user-1'));
+        self::assertSame($fallback, $missing->getValue());
+        self::assertNull($missing->getVariant());
+        self::assertNotNull($missing->getError());
     }
 
     public function testRemoteExplicitNullIsNotTreatedAsMissingValue(): void
@@ -237,6 +308,30 @@ final class ProviderTest extends TestCase
         $errorCode = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
         self::assertFalse($errorCode->getValue());
         self::assertNotNull($errorCode->getError());
+    }
+
+    public function testEvaluationMetricUsesFinalTypedResult(): void
+    {
+        $counter = $this->createMock(CounterInterface::class);
+        $counter->expects(self::once())->method('add')->with(1, self::callback(
+            static fn (array $attributes): bool => $attributes['gfeature.outcome'] === 'error'
+                && $attributes['gfeature.error_code'] === 'TYPE_MISMATCH'
+                && $attributes['feature_flag.result.variant'] === ''
+        ));
+        $meter = $this->createStub(MeterInterface::class);
+        $meter->method('createCounter')->willReturnCallback(fn (string $name): CounterInterface =>
+            $name === 'gfeature.evaluations' ? $counter : $this->createStub(CounterInterface::class)
+        );
+        $meters = $this->createStub(MeterProviderInterface::class);
+        $meters->method('getMeter')->willReturn($meter);
+        $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $snapshot['flags']['disabled']['variants']['zero'] = 0.5;
+        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(meterProvider: $meters)));
+        try {
+            self::assertSame(42, $provider->resolveIntegerValue('disabled', 42)->getValue());
+        } finally {
+            $provider->shutdown();
+        }
     }
 
     public function testInjectedTelemetryProvidersRemainApplicationOwned(): void

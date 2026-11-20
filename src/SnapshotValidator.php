@@ -141,8 +141,8 @@ final class SnapshotValidator
         if (!is_string($offVariant) || !array_key_exists($offVariant, $variants)) {
             throw new InvalidArgumentException("flag {$key} references a missing off variant");
         }
-        foreach ($variants as $variant => $value) {
-            if (!is_string($variant) || !self::matchesType($value, $type)) {
+        foreach ($variants as $value) {
+            if (!self::matchesType($value, $type)) {
                 throw new InvalidArgumentException("flag {$key} variant does not match type {$type}");
             }
         }
@@ -434,7 +434,7 @@ final class SnapshotValidator
             }
             $activeObjects[$identity] = true;
             foreach (get_object_vars($value) as $key => $entry) {
-                if (!self::isString($key) || !self::validJsonAt($entry, $depth + 1, $remaining, $activeObjects)) {
+                if (!self::isString((string) $key) || !self::validJsonAt($entry, $depth + 1, $remaining, $activeObjects)) {
                     unset($activeObjects[$identity]);
 
                     return false;

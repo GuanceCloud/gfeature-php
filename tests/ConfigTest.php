@@ -10,6 +10,17 @@ use PHPUnit\Framework\TestCase;
 
 final class ConfigTest extends TestCase
 {
+    public function testDirectCacheScopeIncludesCenterAndCredential(): void
+    {
+        $scope = static fn (string $endpoint, string $key): string =>
+            (new Config('demo', 'test', endpoint: $endpoint, apiKey: $key, cacheDir: '/cache'))->cacheDir;
+        $first = $scope('https://one.test', 'first');
+        self::assertSame($first, $scope('https://one.test/', 'first'));
+        self::assertNotSame($first, $scope('https://two.test', 'first'));
+        self::assertNotSame($first, $scope('https://one.test', 'other'));
+        self::assertNotSame('/cache', $first);
+    }
+
     public function testEnvironmentDurationsUseCommonUnits(): void
     {
         $config = Config::fromEnvironment([

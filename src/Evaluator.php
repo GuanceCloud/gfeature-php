@@ -188,8 +188,8 @@ final class Evaluator
         $right = $condition['value'] ?? null;
 
         return match ($operator) {
-            'equals' => self::equal($left, $right),
-            'not_equals' => !self::equal($left, $right),
+            'equals' => self::jsonEqual($left, $right),
+            'not_equals' => !self::jsonEqual($left, $right),
             'in' => self::in($left, $condition['values'] ?? []),
             'not_in' => !self::in($left, $condition['values'] ?? []),
             'starts_with' => is_string($left) && is_string($right) && str_starts_with($left, $right),
@@ -206,7 +206,7 @@ final class Evaluator
     private static function in(mixed $left, array $values): bool
     {
         foreach ($values as $value) {
-            if (self::equal($left, $value)) {
+            if (self::jsonEqual($left, $value)) {
                 return true;
             }
         }
@@ -214,34 +214,30 @@ final class Evaluator
         return false;
     }
 
-    private static function equal(mixed $left, mixed $right): bool
+    public static function jsonEqual(mixed $left, mixed $right): bool
     {
         if (self::numbers($left, $right)) {
             return (float) $left === (float) $right;
         }
-        if (is_object($left)) {
+        $leftIsList = is_array($left) && array_is_list($left);
+        $rightIsList = is_array($right) && array_is_list($right);
+        if ($leftIsList !== $rightIsList) {
+            return false;
+        }
+        if ($left instanceof \stdClass) {
             $left = get_object_vars($left);
         }
-        if (is_object($right)) {
+        if ($right instanceof \stdClass) {
             $right = get_object_vars($right);
         }
         if (!is_array($left) || !is_array($right)) {
             return $left === $right;
         }
-        if (array_is_list($left) !== array_is_list($right) || count($left) !== count($right)) {
+        if (count($left) !== count($right)) {
             return false;
         }
-        if (array_is_list($left)) {
-            foreach ($left as $index => $value) {
-                if (!self::equal($value, $right[$index])) {
-                    return false;
-                }
-            }
-
-            return true;
-        }
         foreach ($left as $key => $value) {
-            if (!array_key_exists($key, $right) || !self::equal($value, $right[$key])) {
+            if (!array_key_exists($key, $right) || !self::jsonEqual($value, $right[$key])) {
                 return false;
             }
         }

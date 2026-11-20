@@ -50,8 +50,10 @@ final class Config
                 throw new InvalidArgumentException('invalid or conflicting DataWay configuration');
             }
         }
-        $this->cacheDir = $cacheDir !== '' && $clientToken !== ''
-            ? $cacheDir . DIRECTORY_SEPARATOR . 'dataway-' . hash('sha256', rtrim($endpoint, '/') . "\0" . $clientToken)
+        $cachePrefix = $clientToken !== '' ? 'dataway-' : 'direct-';
+        $credential = $clientToken !== '' ? $clientToken : $apiKey;
+        $this->cacheDir = $cacheDir !== '' && $endpoint !== ''
+            ? $cacheDir . DIRECTORY_SEPARATOR . $cachePrefix . hash('sha256', rtrim($endpoint, '/') . "\0" . $credential)
             : $cacheDir;
         $this->validate();
     }

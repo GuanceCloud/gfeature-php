@@ -25,13 +25,13 @@ final class Revision
         $rightSegments = $right['segments'] ?? [];
         $changedSegments = [];
         foreach (array_unique([...array_keys($leftSegments), ...array_keys($rightSegments)]) as $key) {
-            if (($leftSegments[$key] ?? null) !== ($rightSegments[$key] ?? null)) {
+            if (!Evaluator::jsonEqual($leftSegments[$key] ?? null, $rightSegments[$key] ?? null)) {
                 $changedSegments[(string) $key] = true;
             }
         }
         $changed = [];
         foreach (array_unique([...array_keys($left['flags']), ...array_keys($right['flags'])]) as $key) {
-            if (($left['flags'][$key] ?? null) !== ($right['flags'][$key] ?? null)) {
+            if (!Evaluator::jsonEqual($left['flags'][$key] ?? null, $right['flags'][$key] ?? null)) {
                 $changed[] = (string) $key;
                 continue;
             }
