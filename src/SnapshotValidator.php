@@ -20,7 +20,8 @@ final class SnapshotValidator
     /** @param array<string, mixed> $snapshot */
     public static function validate(array $snapshot): void
     {
-        if (($snapshot['schemaVersion'] ?? null) !== Version::SNAPSHOT_SCHEMA) {
+        $schema = $snapshot['schemaVersion'] ?? null;
+        if ($schema !== Version::SNAPSHOT_SCHEMA) {
             throw new InvalidArgumentException('unsupported snapshot schema version');
         }
         if (($snapshot['evaluatorVersion'] ?? null) !== Version::EVALUATOR) {
@@ -141,6 +142,12 @@ final class SnapshotValidator
         if (!is_string($offVariant) || !array_key_exists($offVariant, $variants)) {
             throw new InvalidArgumentException("flag {$key} references a missing off variant");
         }
+        if (array_key_exists('forcedVariantKey', $flag)) {
+            $forced = $flag['forcedVariantKey'];
+            if (!is_string($forced) || $forced === '' || !array_key_exists($forced, $variants)) {
+                throw new InvalidArgumentException('forcedVariantKey must reference an existing variant');
+            }
+        }
         foreach ($variants as $value) {
             if (!self::matchesType($value, $type)) {
                 throw new InvalidArgumentException("flag {$key} variant does not match type {$type}");
@@ -221,6 +228,26 @@ final class SnapshotValidator
         }
         foreach ($conditions as $condition) {
             self::condition($condition);
+        }
+        if (array_key_exists('matchTrafficBps', $rule)) {
+            $exposure = $rule['matchTrafficBps'];
+            if (!is_int($exposure) || $exposure < 0 || $exposure > 10_000) {
+                throw new InvalidArgumentException('matchTrafficBps must be an integer between 0 and 10000');
+            }
+        }
+        if (array_key_exists('conditionGroups', $rule)) {
+            $groups = $rule['conditionGroups'];
+            if (array_key_exists('conditions', $rule) || !is_array($groups) || !array_is_list($groups)) {
+                throw new InvalidArgumentException('conditionGroups must be an array and cannot be combined with conditions');
+            }
+            foreach ($groups as $group) {
+                if (!is_array($group) || !array_is_list($group) || $group === []) {
+                    throw new InvalidArgumentException('condition group must be a non-empty array');
+                }
+                foreach ($group as $condition) {
+                    self::condition($condition);
+                }
+            }
         }
     }
 

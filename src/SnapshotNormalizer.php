@@ -94,6 +94,7 @@ final class SnapshotNormalizer
             'offVariant' => $value['offVariant'] ?? '',
             'variants' => $variants instanceof \stdClass ? (array) $variants : $variants,
         ];
+        if (array_key_exists('forcedVariantKey', $value)) $result['forcedVariantKey'] = $value['forcedVariantKey'];
         self::normalizedList($result, $value, 'prerequisites', self::normalizePrerequisite(...));
         self::normalizedList($result, $value, 'rules', self::normalizeRule(...));
         if (isset($value['metadata']) && is_array($value['metadata']) && $value['metadata'] !== []) {
@@ -121,6 +122,16 @@ final class SnapshotNormalizer
             $result['timeWindow'] = $value['timeWindow'];
         }
         self::normalizedList($result, $value, 'conditions', self::normalizeCondition(...));
+        if (array_key_exists('conditionGroups', $value)) {
+            $groups = $value['conditionGroups'];
+            $result['conditionGroups'] = is_array($groups)
+                ? array_map(static fn (mixed $group): mixed => is_array($group)
+                    ? array_map(self::normalizeCondition(...), $group) : $group, $groups)
+                : $groups;
+        }
+        if (array_key_exists('matchTrafficBps', $value)) {
+            $result['matchTrafficBps'] = self::integralBps($value['matchTrafficBps']);
+        }
         if (isset($value['serve'])) {
             $result['serve'] = is_array($value['serve']) ? ['variant' => $value['serve']['variant'] ?? ''] : $value['serve'];
         }
@@ -153,11 +164,15 @@ final class SnapshotNormalizer
         if (!is_array($value)) {
             return $value;
         }
-        $weight = $value['weight'] ?? 0;
-        if (is_float($weight) && $weight >= 0 && $weight <= 10_000 && floor($weight) === $weight) {
-            $weight = (int) $weight;
+        return ['variant' => $value['variant'] ?? '', 'weight' => self::integralBps($value['weight'] ?? 0)];
+    }
+
+    private static function integralBps(mixed $value): mixed
+    {
+        if (is_float($value) && $value >= 0 && $value <= 10_000 && floor($value) === $value) {
+            return (int) $value;
         }
-        return ['variant' => $value['variant'] ?? '', 'weight' => $weight];
+        return $value;
     }
 
     private static function normalizeIntegrity(mixed $value): mixed

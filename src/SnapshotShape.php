@@ -10,9 +10,9 @@ final class SnapshotShape
 {
     private const SNAPSHOT = ['schemaVersion', 'evaluatorVersion', 'project', 'environment', 'revision', 'etag', 'generatedAt', 'segments', 'flags', 'integrity'];
     private const SEGMENT = ['key', 'included', 'excluded', 'conditions'];
-    private const FLAG = ['key', 'type', 'enabled', 'offVariant', 'variants', 'prerequisites', 'rules', 'metadata'];
+    private const FLAG = ['key', 'type', 'enabled', 'offVariant', 'forcedVariantKey', 'variants', 'prerequisites', 'rules', 'metadata'];
     private const PREREQUISITE = ['flagKey', 'variant'];
-    private const RULE = ['id', 'segment', 'timeWindow', 'conditions', 'serve', 'percentage'];
+    private const RULE = ['id', 'segment', 'timeWindow', 'conditions', 'conditionGroups', 'matchTrafficBps', 'serve', 'percentage'];
     private const WINDOW = ['start', 'end'];
     private const CONDITION = ['attribute', 'operator', 'value', 'values'];
     private const SERVE = ['variant'];
@@ -48,6 +48,10 @@ final class SnapshotShape
         if (!is_array($value)) return;
         self::shape($value['timeWindow'] ?? null, self::WINDOW, 'time window');
         self::conditions($value['conditions'] ?? null);
+        if (array_key_exists('conditions', $value) && array_key_exists('conditionGroups', $value)) {
+            throw new InvalidArgumentException('conditions and conditionGroups cannot be combined');
+        }
+        self::items($value['conditionGroups'] ?? null, self::conditions(...));
         self::shape($value['serve'] ?? null, self::SERVE, 'serve');
         self::items($value['percentage'] ?? null, fn (mixed $entry) => self::shape($entry, self::ALLOCATION, 'allocation'));
     }

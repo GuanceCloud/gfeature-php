@@ -85,6 +85,17 @@ final class Snapshot
                 if (isset($wireRules[$i]->percentage) && !is_array($wireRules[$i]->percentage)) {
                     throw new InvalidArgumentException('rule percentage must be a JSON array');
                 }
+                if (array_key_exists('conditionGroups', $rule)) {
+                    $wireGroups = $wireRules[$i]->conditionGroups;
+                    if (!is_array($wireGroups)) {
+                        throw new InvalidArgumentException('conditionGroups must be a JSON array');
+                    }
+                    foreach ($rule['conditionGroups'] as $groupIndex => $group) {
+                        $this->data['flags'][$key]['rules'][$i]['conditionGroups'][$groupIndex] = self::withWireOperands(
+                            $group, $wireGroups[$groupIndex], true
+                        );
+                    }
+                }
                 if (isset($rule['conditions'])) {
                     $this->data['flags'][$key]['rules'][$i]['conditions'] = self::withWireOperands(
                         $rule['conditions'], $wireRules[$i]->conditions
@@ -99,20 +110,25 @@ final class Snapshot
      * @param array<int, array<string, mixed>> $conditions
      * @return array<int, array<string, mixed>>
      */
-    private static function withWireOperands(array $conditions, mixed $wire): array
+    private static function withWireOperands(array $conditions, mixed $wire, bool $grouped = false): array
     {
         if (!is_array($wire)) {
             throw new InvalidArgumentException('conditions must be a JSON array');
         }
         foreach ($conditions as $index => $condition) {
+            $original = $wire[$index];
+            if ($grouped && property_exists($original, 'values')
+                    && (!is_array($original->values) || $original->values === [])) {
+                throw new InvalidArgumentException('group condition values must be a non-empty array');
+            }
             if (array_key_exists('value', $condition)) {
-                $conditions[$index]['value'] = $wire[$index]->value;
+                $conditions[$index]['value'] = $original->value;
             }
             if (array_key_exists('values', $condition)) {
-                if (!is_array($wire[$index]->values)) {
+                if (!is_array($original->values)) {
                     throw new InvalidArgumentException('condition values must be a JSON array');
                 }
-                $conditions[$index]['values'] = $wire[$index]->values;
+                $conditions[$index]['values'] = $original->values;
             }
         }
 

@@ -50,6 +50,12 @@ final class Evaluator
         if (!$flag['enabled']) {
             return self::remember($memo, $flagKey, self::variant($snapshot, $flag, $flag['offVariant'], 'DISABLED'));
         }
+        if (isset($flag['forcedVariantKey'])) {
+            $resolution = self::variant($snapshot, $flag, $flag['forcedVariantKey'], 'STATIC');
+            if ($resolution->errorCode === '') $resolution->metadata['gfeature.override'] = true;
+            return self::remember($memo, $flagKey, $resolution);
+        }
+
         $visiting[$flagKey] = true;
         foreach (($flag['prerequisites'] ?? []) as $prerequisite) {
             $dependencyKey = $prerequisite['flagKey'];
@@ -67,6 +73,8 @@ final class Evaluator
                 return self::remember($memo, $flagKey, $resolution);
             }
         }
+        $subject = $context['targetingKey'] ?? null;
+        $targetingKey = is_string($subject) ? $subject : '';
         foreach (($flag['rules'] ?? []) as $rule) {
             if (!self::timeWindow($rule['timeWindow'] ?? null, $now)) {
                 continue;
@@ -81,20 +89,40 @@ final class Evaluator
                     continue;
                 }
             }
-            if (!self::conditions($rule['conditions'] ?? [], $context)) {
+            if (!self::ruleMatches($rule, $context)
+                    || !self::inRollout($flagKey, $targetingKey, $rule['matchTrafficBps'] ?? 10_000)) {
                 continue;
             }
             if (isset($rule['serve'])) {
                 return self::remember($memo, $flagKey, self::variant($snapshot, $flag, $rule['serve']['variant'], 'TARGETING_MATCH', $rule['id']));
             }
             $percentage = $rule['percentage'] ?? [];
-            $targetingKey = $context['targetingKey'] ?? null;
-            if ($percentage !== [] && is_string($targetingKey) && $targetingKey !== '') {
+            if ($percentage !== [] && $targetingKey !== '') {
                 return self::remember($memo, $flagKey, self::variant($snapshot, $flag, self::split($flagKey, $targetingKey, $percentage), 'SPLIT', $rule['id']));
             }
         }
 
         return self::remember($memo, $flagKey, self::variant($snapshot, $flag, $flag['offVariant'], 'DEFAULT'));
+    }
+
+    /**
+     * @param array<string, mixed> $rule
+     * @param array<string, mixed> $context
+     */
+    private static function ruleMatches(array $rule, array $context): bool
+    {
+        $groups = $rule['conditionGroups'] ?? [];
+        if ($groups === []) return self::conditions($rule['conditions'] ?? [], $context);
+        foreach ($groups as $group) {
+            if (self::conditions($group, $context)) return true;
+        }
+        return false;
+    }
+
+    private static function inRollout(string $flagKey, string $targetingKey, int $exposure): bool
+    {
+        return $exposure === 10_000 || ($exposure > 0 && $targetingKey !== ''
+            && self::bucket("{$flagKey}:exposure:{$targetingKey}") < $exposure);
     }
 
     /** @param array<string, Resolution> $memo */
@@ -250,13 +278,9 @@ final class Evaluator
         return (is_int($left) || is_float($left)) && (is_int($right) || is_float($right));
     }
 
-    /** @param list<array{variant: string, weight: int}> $allocations */
-    private static function split(string $flagKey, string $targetingKey, array $allocations): string
+    private static function bucket(string $input): int
     {
-        if ($allocations === []) {
-            throw new \InvalidArgumentException('percentage allocation must not be empty');
-        }
-        $bytes = unpack('C*', substr(hash('sha256', "{$flagKey}:{$targetingKey}", true), 0, 8));
+        $bytes = unpack('C*', substr(hash('sha256', $input, true), 0, 8));
         if ($bytes === false) {
             throw new \RuntimeException('failed to calculate percentage bucket');
         }
@@ -264,6 +288,16 @@ final class Evaluator
         foreach ($bytes as $byte) {
             $bucket = ($bucket * 256 + $byte) % 10_000;
         }
+        return $bucket;
+    }
+
+    /** @param list<array{variant: string, weight: int}> $allocations */
+    private static function split(string $flagKey, string $targetingKey, array $allocations): string
+    {
+        if ($allocations === []) {
+            throw new \InvalidArgumentException('percentage allocation must not be empty');
+        }
+        $bucket = self::bucket("{$flagKey}:{$targetingKey}");
         $total = 0;
         foreach ($allocations as $allocation) {
             $total += $allocation['weight'];
