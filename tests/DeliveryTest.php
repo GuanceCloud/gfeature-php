@@ -7,8 +7,10 @@ namespace GFeature\Tests;
 use GFeature\Config;
 use GFeature\GFeatureProvider;
 use GFeature\HttpResponse;
+use GFeature\Integrity;
 use GFeature\ProviderState;
 use GFeature\ProviderEvent;
+use GFeature\Snapshot;
 use GFeature\SnapshotSource;
 use GFeature\TelemetryConfig;
 use OpenFeature\implementation\flags\EvaluationContext;
@@ -38,7 +40,47 @@ final class DeliveryTest extends TestCase
             $this->expectExceptionMessage('SSE event exceeds configured limit');
             $provider->consumeSseOnce();
         } finally {
+            $streamRequests = array_values(array_filter($transport->requests, static fn (array $r): bool => $r[0] === 'STREAM'));
+            self::assertSame('text/event-stream', $streamRequests[0][2]['Accept'] ?? null);
             $provider->shutdown();
+        }
+    }
+
+    public function testSecurityHardeningJsonDuplicateKeysAndConfig(): void
+    {
+        try {
+            \GFeature\JsonDuplicateKeys::reject('[');
+            self::fail('expected InvalidArgumentException for unterminated array');
+        } catch (\InvalidArgumentException) {
+            self::assertTrue(true);
+        }
+
+        $config = new Config(
+            project: 'demo',
+            environment: 'test',
+            endpoint: 'https://flags.example.test',
+            apiKey: 'super-secret-key',
+            telemetry: new TelemetryConfig(disabled: true),
+        );
+        self::assertSame('[REDACTED]', $config->__debugInfo()['apiKey']);
+
+        try {
+            new Config(project: '..', environment: 'test', endpoint: 'https://flags.example.test');
+            self::fail('expected InvalidArgumentException for dot segment');
+        } catch (\InvalidArgumentException) {
+            self::assertTrue(true);
+        }
+
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $sealed = \GFeature\Integrity::seal($base);
+        $sealed['integrity']['keyId'] = 'k1';
+        $sealed['integrity']['signatureAlgorithm'] = 'ed25519';
+        $sealed['integrity']['signature'] = base64_encode('short');
+        try {
+            \GFeature\Integrity::verify($sealed, ['k1' => str_repeat('a', 32)], true);
+            self::fail('expected InvalidArgumentException for short signature');
+        } catch (\InvalidArgumentException) {
+            self::assertTrue(true);
         }
     }
 
@@ -89,7 +131,7 @@ final class DeliveryTest extends TestCase
             1,
         );
         $cache = $cacheDir . '/conformance-test.json';
-        file_put_contents($cache, json_encode($snapshot, JSON_THROW_ON_ERROR));
+        file_put_contents($cache, (new Snapshot(Integrity::seal($snapshot)))->toJson());
         touch($cache, time() + 60);
         $provider = new GFeatureProvider(new Config(
             project: 'conformance',
@@ -120,7 +162,7 @@ final class DeliveryTest extends TestCase
         );
         $snapshot['generatedAt'] = '2000-01-01T00:00:00Z';
         $cache = $cacheDir . '/conformance-test.json';
-        file_put_contents($cache, json_encode($snapshot, JSON_THROW_ON_ERROR));
+        file_put_contents($cache, (new Snapshot(Integrity::seal($snapshot)))->toJson());
         $provider = new GFeatureProvider(new Config(
             project: 'conformance', environment: 'test', cacheDir: $cacheDir,
             maxStaleMs: 1_000, telemetry: new TelemetryConfig(disabled: true),
@@ -199,10 +241,123 @@ final class DeliveryTest extends TestCase
         rmdir($cacheDir);
     }
 
+    public function testDeniedAndEmptySnapshotsDoNotRestoreOldCache(): void
+    {
+        $cacheDir = sys_get_temp_dir() . '/gfeature-php-invalidation-' . bin2hex(random_bytes(8));
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $first = self::revision($base, 1, 'snapshot-1', 1);
+        $third = self::revision($base, 3, 'snapshot-3', 3);
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            self::response($first),
+            new HttpResponse(503, [], ''),
+            new HttpResponse(403, [], '{"errorCode":"FORBIDDEN"}'),
+            new HttpResponse(503, [], ''),
+            self::response($first),
+            new HttpResponse(404, [], '{"errorCode":"VIEW_EMPTY","metadata":{"revision":2}}'),
+            self::response($first),
+            self::response($third),
+        ];
+        $config = new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+            httpTransport: $transport, refreshIntervalMs: 3_600_000, retryInitialMs: 60_000, retryMaxMs: 60_000,
+            cacheDir: $cacheDir, disableSse: true, telemetry: new TelemetryConfig(disabled: true));
+        $provider = new GFeatureProvider($config);
+        try {
+            self::assertRejectedRefresh($provider, '503');
+            self::assertSame(1, $provider->resolveIntegerValue('disabled', 99)->getValue());
+            self::assertRejectedRefresh($provider, '403');
+            self::assertSame(99, $provider->resolveIntegerValue('disabled', 99)->getValue());
+            self::assertRejectedInitialization($config, '503');
+
+            $provider->refresh();
+            self::assertArrayNotHasKey('If-None-Match', $transport->requests[4][2]);
+            $provider->refresh();
+            self::assertSame(2, $provider->diagnostics()->revision);
+            self::assertSame('FLAG_NOT_FOUND', $provider->resolveIntegerValue('disabled', 99)
+                ->getError()?->getResolutionErrorCode()->getValue());
+            self::assertRejectedInitialization($config, 'empty-view revision');
+            $restarted = new GFeatureProvider($config);
+            self::assertSame(3, $restarted->diagnostics()->revision);
+            $restarted->shutdown();
+        } finally {
+            $provider->shutdown();
+            foreach (glob($config->cacheDir . '/*') ?: [] as $file) {
+                unlink($file);
+            }
+            rmdir($config->cacheDir);
+            rmdir($cacheDir);
+        }
+    }
+
+    public function testSseAuthorizationFailureImmediatelyInvalidatesCurrentSnapshot(): void
+    {
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $transport = new FakeHttpTransport();
+        $transport->responses = [self::response(self::revision($base, 1, 'snapshot-1', 1))];
+        $transport->streams = [new RuntimeException('SSE endpoint returned HTTP 401', 401)];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+            httpTransport: $transport, refreshIntervalMs: 3_600_000,
+            disableSse: true, telemetry: new TelemetryConfig(disabled: true)));
+        try {
+            try {
+                $provider->consumeSseOnce();
+                self::fail('Expected SSE handshake to fail');
+            } catch (RuntimeException $error) {
+                self::assertSame(401, $error->getCode());
+            }
+            self::assertSame(99, $provider->resolveIntegerValue('disabled', 99)->getValue());
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    public function testReentrantAuthorizationFailureBlocksOlderResponseWithoutCache(): void
+    {
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $transport = new FakeHttpTransport();
+        $transport->responses = [self::response(self::revision($base, 1, 'snapshot-1', 1))];
+        $provider = new GFeatureProvider(new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+            httpTransport: $transport, refreshIntervalMs: 3_600_000, retryInitialMs: 60_000, retryMaxMs: 60_000,
+            disableSse: true, telemetry: new TelemetryConfig(disabled: true)));
+        $transport->responses = [
+            static function () use ($provider, $base): HttpResponse {
+                self::assertRejectedRefresh($provider, '403');
+                return self::response(self::revision($base, 2, 'snapshot-2', 2));
+            },
+            new HttpResponse(403, [], '{"errorCode":"FORBIDDEN"}'),
+        ];
+        try {
+            self::assertRejectedRefresh($provider, 'superseded by invalidation');
+            self::assertSame(99, $provider->resolveIntegerValue('disabled', 99)->getValue());
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    private static function assertRejectedRefresh(GFeatureProvider $provider, string $message): void
+    {
+        try {
+            $provider->refresh();
+            self::fail('Expected refresh to fail');
+        } catch (RuntimeException $error) {
+            self::assertStringContainsString($message, $error->getMessage());
+        }
+    }
+
+    private static function assertRejectedInitialization(Config $config, string $message): void
+    {
+        try {
+            new GFeatureProvider($config);
+            self::fail('Expected initialization to fail');
+        } catch (RuntimeException $error) {
+            self::assertStringContainsString($message, $error->getMessage());
+        }
+    }
+
     /** @param array<string, mixed> $snapshot */
     private static function response(array $snapshot): HttpResponse
     {
-        return new HttpResponse(200, ['content-type' => 'application/json'], json_encode($snapshot, JSON_THROW_ON_ERROR));
+        return new HttpResponse(200, ['content-type' => 'application/json'], (new Snapshot(Integrity::seal($snapshot)))->toJson());
     }
 
     /** @param array<string, mixed> $source @return array<string, mixed> */

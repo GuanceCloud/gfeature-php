@@ -20,16 +20,17 @@ final class Telemetry
     /** @var array<non-empty-string, bool|float|int|string> */
     private array $base;
     private TracerInterface $tracer;
-    private CounterInterface $evaluations;
-    private HistogramInterface $evaluationDuration;
-    private CounterInterface $refreshes;
-    private HistogramInterface $refreshDuration;
-    private CounterInterface $healthChecks;
-    private HistogramInterface $healthDuration;
-    private CounterInterface $sseConnections;
-    private CounterInterface $sseEvents;
-    private CounterInterface $hooks;
-    private CounterInterface $tracking;
+    private ?DataKitMetrics $direct;
+    private CounterInterface|DataKitInstrument $evaluations;
+    private HistogramInterface|DataKitInstrument $evaluationDuration;
+    private CounterInterface|DataKitInstrument $refreshes;
+    private HistogramInterface|DataKitInstrument $refreshDuration;
+    private CounterInterface|DataKitInstrument $healthChecks;
+    private HistogramInterface|DataKitInstrument $healthDuration;
+    private CounterInterface|DataKitInstrument $sseConnections;
+    private CounterInterface|DataKitInstrument $sseEvents;
+    private CounterInterface|DataKitInstrument $hooks;
+    private CounterInterface|DataKitInstrument $tracking;
 
     public function __construct(Config $config)
     {
@@ -44,7 +45,8 @@ final class Telemetry
         $tracerProvider = $telemetry->tracerProvider ?? Globals::tracerProvider();
         $meterProvider = $telemetry->meterProvider ?? Globals::meterProvider();
         $this->tracer = $tracerProvider->getTracer('gfeature-php', Version::VERSION);
-        $meter = $meterProvider->getMeter('gfeature-php', Version::VERSION);
+        $this->direct = $this->enabled ? DataKitMetrics::configured($config->logger) : null;
+        $meter = $this->direct ?? $meterProvider->getMeter('gfeature-php', Version::VERSION);
         $this->evaluations = $meter->createCounter('gfeature.evaluations');
         $this->evaluationDuration = $meter->createHistogram('gfeature.evaluation.duration', 'ms');
         $this->refreshes = $meter->createCounter('gfeature.snapshot.refreshes');
@@ -55,6 +57,11 @@ final class Telemetry
         $this->sseEvents = $meter->createCounter('gfeature.sse.events');
         $this->hooks = $meter->createCounter('gfeature.hook.invocations');
         $this->tracking = $meter->createCounter('gfeature.tracking.events');
+    }
+
+    public function flushMetrics(): void
+    {
+        $this->direct?->flush();
     }
 
     public function evaluation(string $flagKey, callable $operation): Resolution
@@ -137,7 +144,8 @@ final class Telemetry
     public function recordSseEvent(string $type): void
     {
         if ($this->enabled) {
-            $this->sseEvents->add(1, $this->attributes(['gfeature.sse.event_type' => $type]));
+            $label = $type === 'snapshot' ? 'snapshot' : 'other';
+            $this->sseEvents->add(1, $this->attributes(['gfeature.sse.event_type' => $label]));
         }
     }
 

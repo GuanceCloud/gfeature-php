@@ -11,12 +11,20 @@ final class SseConsumer
     /** @param callable(): bool|null $shouldStop */
     public static function consume(SnapshotRuntime $runtime, mixed $shouldStop = null): void
     {
+        $generation = $runtime->authorizationGeneration();
         $current = $runtime->currentSnapshot();
         $headers = ['Accept' => 'text/event-stream'];
         if ($current !== null) {
             $headers['Last-Event-ID'] = (string) $current->revision();
         }
-        $stream = $runtime->transport->openStream($runtime->eventsUrl(), $headers);
+        try {
+            $stream = $runtime->transport->openStream($runtime->eventsUrl(), $headers);
+        } catch (RuntimeException $error) {
+            if (in_array($error->getCode(), [401, 403], true)) {
+                $runtime->invalidateSseAuthorization($error, $generation);
+            }
+            throw $error;
+        }
         $runtime->setSseConnected(true);
         $eventType = '';
         $data = '';
@@ -44,7 +52,7 @@ final class SseConsumer
                     continue;
                 }
                 [$field, $value] = array_pad(explode(':', $line, 2), 2, '');
-                $value = ltrim($value, ' ');
+                $value = str_starts_with($value, ' ') ? substr($value, 1) : $value;
                 if ($field === 'event') {
                     $eventType = $value;
                 } elseif ($field === 'data') {
@@ -78,7 +86,11 @@ final class SseConsumer
             return;
         }
         try {
-            $event = json_decode($data, true, flags: JSON_THROW_ON_ERROR);
+            $event = json_decode($data, true, 129, JSON_THROW_ON_ERROR);
+            JsonDuplicateKeys::reject($data);
+            if (!is_array($event)) {
+                throw new RuntimeException('malformed event');
+            }
             $revision = $event['revision'] ?? null;
             $etag = $event['etag'] ?? '';
             if (!is_int($revision) || $revision < 1 || !is_string($etag)) {

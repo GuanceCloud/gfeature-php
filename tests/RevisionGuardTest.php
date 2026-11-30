@@ -7,6 +7,7 @@ namespace GFeature\Tests;
 use GFeature\CacheStore;
 use GFeature\Config;
 use GFeature\GFeatureProvider;
+use GFeature\Integrity;
 use GFeature\Mode;
 use GFeature\Snapshot;
 use GFeature\SnapshotCheckpoint;
@@ -85,7 +86,7 @@ final class RevisionGuardTest extends TestCase
         $directory = sys_get_temp_dir() . '/gfeature-php-guard-' . bin2hex(random_bytes(8));
         mkdir($directory, 0750, true);
         $cacheConfig = new Config('conformance', 'test', cacheDir: $directory);
-        CacheStore::save($cacheConfig, self::snapshot(4, 4), []);
+        CacheStore::save($cacheConfig, new Snapshot(Integrity::seal(self::snapshot(4, 4)->data())), []);
         $guard = new MemoryRevisionGuard();
         $provider = new GFeatureProvider(new Config(
             'conformance', 'test', cacheDir: $directory,

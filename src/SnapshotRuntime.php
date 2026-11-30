@@ -15,6 +15,10 @@ final class SnapshotRuntime
     public readonly Transport $transport;
     private readonly LoggerInterface $logger;
     private ?Snapshot $snapshot = null;
+    private int $emptyRevision = 0;
+    private bool $empty = false;
+    private string $cacheEpoch = '';
+    private int $generation = 0;
     private ?DateTimeImmutable $loadedAt = null;
     private ?DateTimeImmutable $lastRefreshAt = null;
     private SnapshotSource $source = SnapshotSource::NONE;
@@ -69,6 +73,7 @@ final class SnapshotRuntime
             $this->lastRefreshAt = self::now();
             return false;
         }
+        $this->syncInvalidation();
         if ($this->snapshot !== null) {
             $this->guardSnapshot($this->snapshot);
         }
@@ -82,7 +87,7 @@ final class SnapshotRuntime
                 }
             }
         }
-        if ($this->snapshot === null) {
+        if ($this->snapshot === null && !$this->empty) {
             throw new RuntimeException('no valid snapshot is available');
         }
         $this->lastRefreshAt ??= $this->loadedAt ?? self::now();
@@ -143,7 +148,15 @@ final class SnapshotRuntime
         if (!$this->readyForEvaluation()) {
             return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
         }
+        try {
+            $this->syncInvalidation();
+        } catch (\Throwable) {
+            return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'snapshot cache invalidation is unavailable');
+        }
         $this->refreshIfDue();
+        if ($this->empty) {
+            return Resolution::error($defaultValue, 'FLAG_NOT_FOUND', 'snapshot view is empty');
+        }
         if ($this->snapshot === null) {
             return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'provider has no usable snapshot');
         }
@@ -183,7 +196,7 @@ final class SnapshotRuntime
             mode: $this->config->mode,
             project: $this->config->project,
             environment: $this->config->environment,
-            revision: $this->snapshot?->revision() ?? 0,
+            revision: $this->snapshot?->revision() ?? ($this->empty ? $this->emptyRevision : 0),
             etag: $this->snapshot?->etag() ?? '',
             snapshotSource: $this->source,
             loadedAt: $this->loadedAt,
@@ -199,16 +212,8 @@ final class SnapshotRuntime
     /** @param array<string, string> $keys */
     public function updateTrustedSigningKeys(array $keys): void
     {
-        if ($this->closed) {
-            throw new RuntimeException('provider is shut down');
-        }
-        foreach ($keys as $id => $key) {
-            if ($id === '' || strlen($key) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
-                throw new \InvalidArgumentException("trusted signing key {$id} is invalid");
-            }
-        }
-        $this->snapshot?->verify($keys, $this->config->requireSignedSnapshots);
-        $this->trustedKeys = $keys;
+        if ($this->closed) throw new RuntimeException('provider is shut down');
+        throw new \LogicException('snapshot signing is disabled');
     }
 
     /**
@@ -231,17 +236,17 @@ final class SnapshotRuntime
         }
         $connections = 0;
         $retry = $this->config->retryInitialMs;
-        while (($shouldStop === null || !$shouldStop()) && ($maxConnections === null || $connections < $maxConnections)) {
+        while (!$this->sseShouldStop($shouldStop) && ($maxConnections === null || $connections < $maxConnections)) {
             ++$connections;
             try {
-                $this->telemetry->operation('gfeature.sse.connect', fn () => SseConsumer::consume($this, $shouldStop));
+                $this->telemetry->operation('gfeature.sse.connect', fn () => SseConsumer::consume($this, fn (): bool => $this->sseShouldStop($shouldStop)));
                 $retry = $this->config->retryInitialMs;
             } catch (\Throwable $error) {
-                if ($shouldStop === null || !$shouldStop()) {
+                if (!$this->sseShouldStop($shouldStop)) {
                     $this->recordError('sse', $error);
                 }
             }
-            if ($shouldStop !== null && $shouldStop()) {
+            if ($this->sseShouldStop($shouldStop)) {
                 return;
             }
             if ($maxConnections !== null && $connections >= $maxConnections) {
@@ -250,6 +255,12 @@ final class SnapshotRuntime
             usleep((int) ($this->jitter($retry) * 1_000));
             $retry = min($retry * 2, $this->config->retryMaxMs);
         }
+    }
+
+    /** @param callable(): bool|null $shouldStop */
+    private function sseShouldStop(mixed $shouldStop): bool
+    {
+        return $this->closed || ($shouldStop !== null && $shouldStop());
     }
 
     /** @param callable(): bool|null $shouldStop */
@@ -331,25 +342,96 @@ final class SnapshotRuntime
         $this->source = SnapshotSource::CACHE;
     }
 
+    public function authorizationGeneration(): int
+    {
+        $this->syncInvalidation();
+        return $this->generation;
+    }
+
+    public function invalidateSseAuthorization(RuntimeException $error, int $generation): void
+    {
+        if ($this->closed || $this->authorizationGeneration() !== $generation) return;
+        $this->clearSnapshot();
+        $this->cacheEpoch = CacheStore::invalidate($this->config);
+        $this->markRefreshFailure($error, true);
+    }
+
+    private function syncInvalidation(): void
+    {
+        $state = CacheStore::invalidation($this->config);
+        if ($this->cacheEpoch !== $state['epoch']) {
+            $this->clearSnapshot();
+            $this->cacheEpoch = $state['epoch'];
+        }
+        $this->emptyRevision = max($this->emptyRevision, $state['emptyRevision']);
+    }
+
+    private function clearSnapshot(): void
+    {
+        ++$this->generation;
+        $this->snapshot = null;
+        $this->empty = false;
+        $this->loadedAt = null;
+        $this->source = SnapshotSource::NONE;
+    }
+
     private function fetchSnapshot(bool $emitEvents): void
     {
+        $this->syncInvalidation();
+        $epoch = $this->cacheEpoch;
+        $generation = $this->generation;
         $current = $this->snapshot;
         $headers = $current !== null && $current->etag() !== '' ? ['If-None-Match' => $current->etag()] : [];
         $url = $this->config->clientToken !== '' ? $this->config->runtimeUrl('/snapshot') : rtrim($this->config->endpoint, '/') . '/api/v1/runtime/projects/' . rawurlencode($this->config->project) . '/environments/' . rawurlencode($this->config->environment) . '/snapshot';
-        $response = $this->transport->request('GET', $url, extraHeaders: $headers);
+        $response = $this->transport->request('GET', $url, extraHeaders: $headers, snapshotResponse: true);
+        $this->syncInvalidation();
+        if ($generation !== $this->generation) {
+            throw new RuntimeException('snapshot response was superseded by invalidation');
+        }
+        $responseEtag = array_change_key_case($response->headers)['etag'] ?? null;
         if ($response->status === 304) {
-            if ($current === null) {
-                throw new RuntimeException('snapshot endpoint returned 304 without a current snapshot');
+            if ($current === null || $current->etag() === '') {
+                throw new RuntimeException('snapshot endpoint returned 304 without a current snapshot ETag');
+            }
+            if ($responseEtag !== null && $responseEtag !== $current->etag()) {
+                throw new RuntimeException('304 response ETag does not match the conditional request');
             }
             $this->markRefreshSuccess($current->revision(), SnapshotSource::ENDPOINT, $emitEvents);
             return;
         }
         if ($response->status !== 200) {
+            $revision = $response->status === 404 ? self::emptyViewRevision($response) : null;
+            if ($revision !== null && $revision >= $this->emptyRevision && ($current === null || $revision > $current->revision())) {
+                $changed = !$this->empty || $revision !== $this->emptyRevision;
+                $this->emptyRevision = $revision;
+                if ($changed) {
+                    $this->clearSnapshot();
+                    $this->cacheEpoch = CacheStore::invalidate($this->config, $revision);
+                }
+                $this->empty = true;
+                $this->markRefreshSuccess($revision, SnapshotSource::ENDPOINT, $emitEvents);
+                if ($emitEvents && $current !== null) {
+                    $removed = array_map('strval', array_keys($current->data()['flags']));
+                    sort($removed, SORT_STRING);
+                    ($this->events->changed)($removed, $revision);
+                }
+                return;
+            }
+            if ($response->status < 500 && !in_array($response->status, [408, 429], true)) {
+                $this->clearSnapshot();
+                $this->cacheEpoch = CacheStore::invalidate($this->config);
+            }
             throw new RuntimeException("snapshot endpoint returned HTTP {$response->status}");
         }
         $candidate = Snapshot::fromJson($response->body);
-        $candidate->verify($this->trustedKeys, $this->config->requireSignedSnapshots);
+        $candidate->verifyDeliveredIntegrity($this->trustedKeys, $this->config->requireSignedSnapshots);
         $this->verifyScope($candidate);
+        if ($responseEtag !== null && $responseEtag !== $candidate->etag()) {
+            throw new RuntimeException('snapshot response ETag does not match the signed document');
+        }
+        if ($candidate->revision() <= $this->emptyRevision) {
+            throw new RuntimeException('snapshot revision is at or below the empty-view revision');
+        }
         if ($current !== null && $candidate->revision() < $current->revision()) {
             throw new RuntimeException("snapshot revision regressed from {$current->revision()} to {$candidate->revision()}");
         }
@@ -357,6 +439,12 @@ final class SnapshotRuntime
             throw new RuntimeException("snapshot revision {$candidate->revision()} changed immutable content");
         }
         $this->guardSnapshot($candidate);
+        $this->syncInvalidation();
+        if ($generation !== $this->generation) {
+            throw new RuntimeException('snapshot response was superseded by invalidation');
+        }
+        $this->empty = false;
+        ++$this->generation;
         $wasStale = $this->stale;
         $this->snapshot = $candidate;
         $this->loadedAt = self::now();
@@ -371,14 +459,29 @@ final class SnapshotRuntime
             ($this->events->changed)(Revision::changedFlags($current, $candidate), $candidate->revision());
         }
         try {
-            CacheStore::save($this->config, $candidate, $this->trustedKeys);
+            CacheStore::save($this->config, $candidate, $this->trustedKeys, $epoch);
         } catch (\Throwable $error) {
             $this->logger->warning('gfeature cache write failed', ['exception' => $error]);
         }
     }
 
+    private static function emptyViewRevision(HttpResponse $response): ?int
+    {
+        if (strlen($response->body) > 4096) return null;
+        try {
+            $error = Transport::parseObject($response);
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
+        $metadata = $error['metadata'] ?? null;
+        $revision = is_array($metadata) ? ($metadata['revision'] ?? null) : null;
+        return ($error['errorCode'] ?? '') === 'VIEW_EMPTY' && is_int($revision)
+            && $revision > 0 && $revision <= 9007199254740991 ? $revision : null;
+    }
+
     private function markRefreshSuccess(int $revision, SnapshotSource $source, bool $emitEvents): void
     {
+        ++$this->generation;
         $wasStale = $this->stale;
         $this->lastRefreshAt = self::now();
         $this->stale = false;

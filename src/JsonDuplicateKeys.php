@@ -27,33 +27,52 @@ final class JsonDuplicateKeys
     private static function object(string $json, int &$index, int $depth): void
     {
         if ($depth > 128) throw new InvalidArgumentException('JSON nesting exceeds depth 128');
+        $length = strlen($json);
         ++$index;
         $keys = [];
         self::whitespace($json, $index);
-        while (($json[$index] ?? '') !== '}') {
+        while ($index < $length && $json[$index] !== '}') {
+            if ($json[$index] !== '"') throw new InvalidArgumentException('expected JSON object key');
             $raw = self::string($json, $index);
             $key = json_decode($raw, true, flags: JSON_THROW_ON_ERROR);
+            if (!is_string($key)) throw new InvalidArgumentException('JSON object key must be a string');
             if (isset($keys[$key])) throw new InvalidArgumentException("duplicate JSON object key {$key}");
             $keys[$key] = true;
             self::whitespace($json, $index);
+            if ($index >= $length || $json[$index] !== ':') throw new InvalidArgumentException('expected colon after JSON object key');
             ++$index;
             self::value($json, $index, $depth);
             self::whitespace($json, $index);
-            if (($json[$index] ?? '') === ',') { ++$index; self::whitespace($json, $index); }
+            if ($index < $length && $json[$index] === ',') {
+                ++$index;
+                self::whitespace($json, $index);
+                if ($index >= $length || $json[$index] === '}') throw new InvalidArgumentException('trailing comma in JSON object');
+            } elseif ($index >= $length || $json[$index] !== '}') {
+                throw new InvalidArgumentException('unterminated JSON object');
+            }
         }
+        if ($index >= $length || $json[$index] !== '}') throw new InvalidArgumentException('unterminated JSON object');
         ++$index;
     }
 
     private static function array(string $json, int &$index, int $depth): void
     {
         if ($depth > 128) throw new InvalidArgumentException('JSON nesting exceeds depth 128');
+        $length = strlen($json);
         ++$index;
         self::whitespace($json, $index);
-        while (($json[$index] ?? '') !== ']') {
+        while ($index < $length && $json[$index] !== ']') {
             self::value($json, $index, $depth);
             self::whitespace($json, $index);
-            if (($json[$index] ?? '') === ',') { ++$index; self::whitespace($json, $index); }
+            if ($index < $length && $json[$index] === ',') {
+                ++$index;
+                self::whitespace($json, $index);
+                if ($index >= $length || $json[$index] === ']') throw new InvalidArgumentException('trailing comma in JSON array');
+            } elseif ($index >= $length || $json[$index] !== ']') {
+                throw new InvalidArgumentException('unterminated JSON array');
+            }
         }
+        if ($index >= $length || $json[$index] !== ']') throw new InvalidArgumentException('unterminated JSON array');
         ++$index;
     }
 

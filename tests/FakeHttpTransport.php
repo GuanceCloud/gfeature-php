@@ -12,7 +12,7 @@ final class FakeHttpTransport implements HttpTransport
 {
     /** @var list<HttpResponse|callable(string, string, array<string, string>, ?string): HttpResponse> */
     public array $responses = [];
-    /** @var list<string> */
+    /** @var list<string|RuntimeException> */
     public array $streams = [];
     /** @var list<array{string, string, array<string, string>, ?string}> */
     public array $requests = [];
@@ -36,6 +36,7 @@ final class FakeHttpTransport implements HttpTransport
         if ($payload === null) {
             throw new RuntimeException('no fake stream queued');
         }
+        if ($payload instanceof RuntimeException) throw $payload;
         $stream = fopen('php://memory', 'w+b');
         if ($stream === false) {
             throw new RuntimeException('failed to create fake stream');

@@ -5,16 +5,16 @@ snapshot and OFREP contracts. It targets PHP 8.1+,
 `open-feature/sdk` 2.2.x, OpenFeature specification 0.5.1, snapshot schema 1,
 evaluator 1, and integrity 1.
 
-In your PHP application, register the SDK's GitHub repository with Composer
-and install its main branch. Composer records the selected commit in your
+Stable releases start at `0.3.0`. Once the GitHub tag is available,
+register the repository with Composer and install the tagged version. Composer records the selected commit in your
 application's `composer.lock`. The Git identity used by Composer needs read access.
 
 ```sh
 composer config repositories.gfeature git git@github.com:GuanceCloud/gfeature-php.git
-composer require gfeature/openfeature-provider:dev-main
+composer require gfeature/openfeature-provider:0.3.0
 ```
 
-**Guance platform integration requires OpenTelemetry export to DataKit.**
+**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
 Enable the OpenTelemetry SDK through Composer autoload before registering
 GFeature. The Metrics exporter sends evaluation counts and latency. The
 Trace exporter sends evaluation spans. [Beacon](#use-beacon-to-initialize-opentelemetry)
@@ -23,6 +23,98 @@ can also prepare this setup in Composer project mode.
 - [Install and configure Beacon or OpenTelemetry](#beacon-and-opentelemetry)
 - [Register the Provider and read a flag](#read-your-first-flag)
 - [Verify in Guance](#verify-the-evaluation)
+
+## Send metrics to the gfeature measurement
+
+For both local snapshot and remote OFREP evaluation, set these variables before
+starting the application. Use your DataKit HTTP writer and your application service name.
+
+```sh
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
+export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+```
+
+Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+
+From the PHP SDK directory containing `composer.json`, install the dependencies for the [PHP example](examples/read-flag.php).
+
+```sh
+composer install
+```
+
+```sh
+GFEATURE_MODE=local_snapshot php examples/read-flag.php
+GFEATURE_MODE=remote_ofrep php examples/read-flag.php
+```
+
+Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+
+In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
+time window. Filter on `service` and `gfeature_outcome=success`, then group by
+`feature_flag_result_variant`. Each point contains the increment for that
+interval. Duration fields use milliseconds and include cumulative buckets.
+
+PHP flushes at provider shutdown or request teardown. For a long-running worker,
+call `$provider->flushMetrics()` from its timer (for example, every ten seconds).
+
+The default `otel` mode delegates metrics to your application's OpenTelemetry
+provider. With DataKit's default OTLP mapping, select `otel_service` for that
+mode and for data collected before switching. Traces use your application's
+OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
+and switch the dashboard back at the same time.
+
+## Local and remote evaluation
+
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+`GFEATURE_*` connection settings. For a published flag, set the following in your application
+shell and substitute its Boolean flag key in the example.
+
+```sh
+export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
+export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
+export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
+export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+```
+
+Save this as `read-flag.php` next to your application's `composer.json`.
+
+```php
+<?php
+
+use GFeature\Config;
+use GFeature\GFeatureProvider;
+use OpenFeature\implementation\flags\Attributes;
+use OpenFeature\implementation\flags\EvaluationContext;
+use OpenFeature\OpenFeatureAPI;
+
+require __DIR__ . '/vendor/autoload.php';
+
+$provider = new GFeatureProvider(Config::fromEnvironment());
+try {
+    $api = OpenFeatureAPI::getInstance();
+    $api->setProvider($provider);
+    $context = new EvaluationContext('user-42', new Attributes(['plan' => 'pro']));
+    $result = $api->getClient()->getBooleanDetails('demo.enabled', false, $context);
+    printf("%s / %s / %s\n", json_encode($result->getValue()), $result->getVariant(), $result->getReason());
+} finally {
+    $provider->shutdown();
+}
+```
+
+**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
+
+```sh
+GFEATURE_MODE=local_snapshot php read-flag.php
+```
+
+**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
+
+```sh
+GFEATURE_MODE=remote_ofrep php read-flag.php
+```
+
+With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
 
 ## Beacon and OpenTelemetry
 
@@ -76,7 +168,7 @@ use DataKit's reachable private address in the ping and OTLP endpoint.
 Set its flag configuration and both OTLP exporters in the application shell:
 
 ```bash
-export GFEATURE_ENDPOINT=http://127.0.0.1:8080
+export GFEATURE_ENDPOINT='<YOUR_LOCAL_MOCK_ORIGIN>'
 export GFEATURE_CLIENT_TOKEN=local-example
 export GFEATURE_PROJECT=demo
 export GFEATURE_ENVIRONMENT=development
@@ -236,7 +328,7 @@ common attributes. Their outcome is on the metrics. Failed operations set
 the span error status and record an exception.
 SSE events, hooks, and tracking calls contribute counters in PHP.
 
-In Guance Metrics, select `otel_service` and the `gfeature.evaluations` field.
+In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
 For evaluation counts per flag and variant, group by the extracted tags
 `feature_flag_key` and `feature_flag_result_variant` when they are available.
 DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
@@ -247,10 +339,10 @@ See [DataKit tag and metric conversion](https://docs.guance.com/integrations/ope
 
 `Mode::LOCAL_SNAPSHOT` validates and evaluates snapshots in-process. It
 supports segments, prerequisites, time windows, percentage allocation, ETag,
-atomic disk cache, stale/max-stale handling, monotonic revisions,
-SHA-256/JCS checksums, and Ed25519 signatures. Use `Snapshot::fromJson()` for
-signed wire data so empty objects remain distinct from empty arrays. The SDK
-verifies and evaluates the same document. Polling is cooperative: a due
+atomic disk cache, stale/max-stale handling, and monotonic revisions. The local
+Provider verifies RFC 8785 JCS/SHA-256 on network and cache reads. The SDK accepts checksum-only delivery. Signed snapshots, nonempty trust bundles and attempts to enable Ed25519 verification are rejected.
+Use `Snapshot::fromJson()` for wire data with integrity so empty objects remain
+distinct from empty arrays. Polling is cooperative. A due
 refresh runs before an evaluation. For realtime updates in a long-running PHP
 process, run the blocking SSE worker explicitly. Capture the stop flag by
 reference so the worker sees changes made by the application's signal handler.
@@ -263,10 +355,9 @@ $provider->runSseWorker(function () use (&$stopping): bool {
 });
 ```
 
-For a signed `initialSnapshot`, pass the original JSON string or a
+For an `initialSnapshot` carrying a checksum, pass the original JSON string or a
 `Snapshot::fromJson(...)` instance. A PHP associative array cannot preserve the
-difference between an empty JSON object and array, so signed arrays are rejected
-instead of being silently re-serialized into a document with an invalid signature.
+difference between an empty JSON object and array, so pass the wire representation to preserve the checksum.
 
 For rollback protection outside the replaceable cache, pass an implementation
 of `SnapshotRevisionGuard` as `snapshotRevisionGuard`. Its
@@ -286,8 +377,15 @@ stable user-visible identity.
 The upstream PHP SDK provides Provider resolution and hooks, but not a Provider
 shutdown lifecycle or complete eventing API. GFeature therefore initializes in
 the constructor and exposes `shutdown()`, `addEventListener()`, `track()`,
-`diagnostics()`, `refresh()`, `checkHealth()`, and
-`updateTrustedSigningKeys()` as direct extensions.
+`diagnostics()`, `refresh()`, `checkHealth()`, and `resolveWithMetadata()` as direct extensions.
+Use a single evaluation to read the selected variant and its revision in either mode.
+
+```php
+$result = $provider->resolveWithMetadata('demo.enabled', false, $context);
+$revision = $result->metadata['gfeature.snapshot_revision'] ?? null;
+```
+
+Local evaluations use the evaluated snapshot's revision. Remote evaluations expose the metadata supplied by OFREP. A missing revision stays absent.
 Shutdown is idempotent and terminal; construct a new Provider to initialize
 again.
 
@@ -298,3 +396,10 @@ Run `composer verify` before packaging.
 Set `GFEATURE_ENDPOINT` to the site URL and `GFEATURE_CLIENT_TOKEN` to the workspace
 Client Token. Set `GFEATURE_PROJECT` and `GFEATURE_ENVIRONMENT` to the published scope.
 See [SDK setup and the local mock](docs/sdk-setup.md#connect-through-guance-dataway).
+
+
+When a snapshot request is refused or a published view is explicitly empty, the
+provider stops evaluating the previous snapshot. The built-in cache records the
+invalidation for the same endpoint and credential scope, so a restart cannot
+restore the invalidated data. Temporary network or service failures can still
+use an eligible cached snapshot within the configured max-stale period.

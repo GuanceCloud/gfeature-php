@@ -26,6 +26,9 @@ final class OfrepClient
     /** @param array<string, mixed> $context */
     public function evaluate(string $flagKey, mixed $defaultValue, array $context): Resolution
     {
+        if ($flagKey === '' || $flagKey === '.' || $flagKey === '..' || strpbrk($flagKey, "\r\n\0") !== false) {
+            return Resolution::error($defaultValue, 'FLAG_NOT_FOUND', 'invalid flag key');
+        }
         try {
             $response = $this->transport->request(
                 'POST',

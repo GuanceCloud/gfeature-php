@@ -14,11 +14,24 @@ final class Integrity
      */
     public static function verify(array|\stdClass $snapshot, array $trustedKeys, bool $requireSignature, ?object $document = null): void
     {
+        $metadata = (array) (((array) $snapshot)['integrity'] ?? []);
+        if ($requireSignature || $trustedKeys !== [] || array_intersect(['signature', 'keyId', 'signatureAlgorithm'], array_keys($metadata))) {
+            throw new InvalidArgumentException('snapshot signing is disabled');
+        }
         if ($document !== null) {
             if (!is_array($snapshot)) throw new InvalidArgumentException('expected an associative snapshot source');
             (new Snapshot($snapshot, $document))->verify($trustedKeys, $requireSignature);
             return;
         }
+        self::verifyIntegrity($snapshot, [], false);
+    }
+
+    /**
+     * @param array<string, mixed>|\stdClass $snapshot
+     * @param array<string, string> $trustedKeys
+     */
+    private static function verifyIntegrity(array|\stdClass $snapshot, array $trustedKeys, bool $requireSignature): void
+    {
         $integrity = ((array) $snapshot)['integrity'] ?? null;
         if ($integrity === null) {
             if ($requireSignature) {
@@ -26,25 +39,44 @@ final class Integrity
             }
             return;
         }
+        if (!is_array($integrity) && !$integrity instanceof \stdClass) {
+            throw new InvalidArgumentException('snapshot integrity must be an object');
+        }
         $integrity = (array) $integrity;
+        if (($integrity['algorithm'] ?? null) !== 'sha256' || ($integrity['canonicalization'] ?? null) !== 'JCS') {
+            throw new InvalidArgumentException('unsupported snapshot integrity metadata');
+        }
+        $checksum = $integrity['checksum'] ?? null;
+        if (!is_string($checksum) || preg_match('/^[0-9a-f]{64}$/D', $checksum) !== 1) {
+            throw new InvalidArgumentException('snapshot checksum must be a SHA-256 hex digest');
+        }
         $digest = hash('sha256', self::canonicalPayload($snapshot), true);
-        if (!hash_equals(bin2hex($digest), $integrity['checksum'])) {
+        if (!hash_equals(bin2hex($digest), $checksum)) {
             throw new InvalidArgumentException('snapshot checksum mismatch');
         }
         $signatureText = $integrity['signature'] ?? '';
+        if (!is_string($signatureText)) {
+            throw new InvalidArgumentException('snapshot signature metadata must be strings');
+        }
         if ($signatureText === '') {
+            if (isset($integrity['keyId']) || isset($integrity['signatureAlgorithm'])) {
+                throw new InvalidArgumentException('snapshot signature metadata requires a signature');
+            }
             if ($requireSignature) {
                 throw new InvalidArgumentException('snapshot signature is required');
             }
             return;
         }
-        $keyId = $integrity['keyId'];
+        $keyId = $integrity['keyId'] ?? null;
+        if (!is_string($keyId) || $keyId === '' || ($integrity['signatureAlgorithm'] ?? null) !== 'ed25519') {
+            throw new InvalidArgumentException('snapshot signature is not valid Ed25519 metadata');
+        }
         $publicKey = $trustedKeys[$keyId] ?? null;
         if (!is_string($publicKey) || strlen($publicKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
             throw new InvalidArgumentException("snapshot signing key {$keyId} is not trusted");
         }
         $signature = base64_decode($signatureText, true);
-        if ($signature === false || $signature === '' || !sodium_crypto_sign_verify_detached($signature, $digest, $publicKey)) {
+        if ($signature === false || strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES || !sodium_crypto_sign_verify_detached($signature, $digest, $publicKey)) {
             throw new InvalidArgumentException('snapshot signature verification failed');
         }
     }

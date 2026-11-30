@@ -8,18 +8,27 @@ use RuntimeException;
 
 final class NativeHttpTransport implements HttpTransport
 {
-    public function request(string $method, string $url, array $headers, ?string $body, float $timeoutMs, int $maxBytes): HttpResponse
+    public function request(string $method, string $url, array $headers, ?string $body, float $timeoutMs, int $maxBytes, bool $snapshotResponse = false): HttpResponse
     {
+        $deadlineNs = hrtime(true) + (int) ($timeoutMs * 1_000_000);
         $stream = $this->open($method, $url, $headers, $body, $timeoutMs);
         try {
-            $payload = $this->readBounded($stream, $maxBytes);
             $metadata = stream_get_meta_data($stream);
             $responseHeaders = $this->responseHeaders($metadata['wrapper_data'] ?? []);
+            $status = $this->status($responseHeaders);
+            $payload = '';
+            if (!$snapshotResponse || $status === 200 || $status === 404) {
+                try {
+                    $payload = $this->readBounded($stream, $snapshotResponse && $status === 404 ? 4096 : $maxBytes, $deadlineNs);
+                } catch (RuntimeException $error) {
+                    if (!$snapshotResponse || $status !== 404) throw $error;
+                }
+            }
         } finally {
             fclose($stream);
         }
 
-        return new HttpResponse($this->status($responseHeaders), $this->headers($responseHeaders), $payload);
+        return new HttpResponse($status, $this->headers($responseHeaders), $payload);
     }
 
     /** @return resource */
@@ -30,7 +39,7 @@ final class NativeHttpTransport implements HttpTransport
             $metadata = stream_get_meta_data($stream);
             $status = $this->status($this->responseHeaders($metadata['wrapper_data'] ?? []));
             if ($status < 200 || $status >= 300) {
-                throw new RuntimeException("SSE endpoint returned HTTP {$status}");
+                throw new RuntimeException("SSE endpoint returned HTTP {$status}", $status);
             }
             $this->setReadTimeout($stream, max($timeoutMs, 60_000));
 
@@ -73,10 +82,17 @@ final class NativeHttpTransport implements HttpTransport
     }
 
     /** @param resource $stream */
-    private function readBounded($stream, int $maxBytes): string
+    private function readBounded($stream, int $maxBytes, ?int $deadlineNs = null): string
     {
         $payload = '';
         while (!feof($stream)) {
+            if ($deadlineNs !== null) {
+                $remainingMs = ($deadlineNs - hrtime(true)) / 1_000_000;
+                if ($remainingMs <= 0) {
+                    throw new RuntimeException('HTTP response read timed out');
+                }
+                $this->setReadTimeout($stream, $remainingMs);
+            }
             $chunk = fread($stream, max(1, min(8192, $maxBytes + 1 - strlen($payload))));
             if ($chunk === false) {
                 throw new RuntimeException('HTTP response read failed');

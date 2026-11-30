@@ -57,31 +57,38 @@ final class GFeatureProvider extends AbstractProvider
     public function shutdown(): void
     {
         $this->runtime->shutdown();
+        $this->flushMetrics();
+    }
+
+    /** Flush DataKit interval metrics from a long-running worker timer. */
+    public function flushMetrics(): void
+    {
+        $this->telemetry->flushMetrics();
     }
 
     public function resolveBooleanValue(string $flagKey, bool $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolve($flagKey, $defaultValue, $context));
+        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveStringValue(string $flagKey, string $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolve($flagKey, $defaultValue, $context));
+        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveIntegerValue(string $flagKey, int $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolve($flagKey, $defaultValue, $context));
+        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveFloatValue(string $flagKey, float $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolve($flagKey, $defaultValue, $context));
+        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveObjectValue(string $flagKey, array $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolve($flagKey, $defaultValue, $context));
+        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function refresh(): void
@@ -165,7 +172,8 @@ final class GFeatureProvider extends AbstractProvider
         }
     }
 
-    private function resolve(string $flagKey, mixed $defaultValue, ?EvaluationContext $context): Resolution
+    /** @param bool|string|int|float|array<array-key, mixed> $defaultValue */
+    public function resolveWithMetadata(string $flagKey, bool|string|int|float|array $defaultValue, ?EvaluationContext $context = null): Resolution
     {
         return $this->telemetry->evaluation($flagKey, function () use ($flagKey, $defaultValue, $context): Resolution {
             try {

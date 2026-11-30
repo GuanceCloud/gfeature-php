@@ -129,6 +129,8 @@ final class ConformanceTest extends TestCase
         self::assertSame($vector['expectedChecksum'], $sealed['integrity']['checksum']);
         self::assertSame($vector['expectedSignature'], $sealed['integrity']['signature']);
         $keyPair = sodium_crypto_sign_seed_keypair($seed);
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('signing is disabled');
         (new Snapshot($sealed))->verify([$vector['keyId'] => sodium_crypto_sign_publickey($keyPair)], true);
     }
 
@@ -146,19 +148,17 @@ final class ConformanceTest extends TestCase
         self::assertSame('0', $restored->evaluate('enabled', true)->variant);
     }
 
-    public function testSignedNumericVariantIsBoundToTheEvaluatedValue(): void
+    public function testChecksumNumericVariantIsBoundToTheEvaluatedValue(): void
     {
         $source = self::json('/testdata/integrity-v1/vector.json')['snapshot'];
         $source['flags']['quota'] = ['key' => 'quota', 'type' => 'number', 'enabled' => true,
             'offVariant' => 'base', 'variants' => ['base' => 1]];
-        $pair = sodium_crypto_sign_keypair();
-        $sealed = Integrity::seal($source, 'primary', sodium_crypto_sign_secretkey($pair));
-        $keys = ['primary' => sodium_crypto_sign_publickey($pair)];
+        $sealed = Integrity::seal($source);
         $wire = json_encode($sealed, JSON_THROW_ON_ERROR);
-        Snapshot::fromJson($wire)->verify($keys, true);
+        Snapshot::fromJson($wire)->verify([], false);
         $changed = str_replace('"base":1', '"base":1000000.0', $wire);
         $this->expectException(InvalidArgumentException::class);
-        Snapshot::fromJson($changed)->verify($keys, true);
+        Snapshot::fromJson($changed)->verify([], false);
     }
 
     public function testSeparateWireDocumentCannotAuthenticateDifferentFlags(): void
@@ -185,25 +185,22 @@ final class ConformanceTest extends TestCase
         }
     }
 
-    public function testSignedSnapshotCacheSerializationPreservesOriginalDocument(): void
+    public function testChecksumSnapshotCacheSerializationPreservesOriginalDocument(): void
     {
-        $fixture = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/cache-roundtrip.json');
+        $fixture = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/checksum-roundtrip.json');
         self::assertIsString($fixture);
         $vector = json_decode($fixture, true, flags: JSON_THROW_ON_ERROR);
         $document = json_decode($fixture, false, flags: JSON_THROW_ON_ERROR);
         self::assertIsArray($vector);
         self::assertIsObject($document);
-        $seed = base64_decode($vector['seedBase64'], true);
-        self::assertIsString($seed);
-        $trusted = [$vector['keyId'] => sodium_crypto_sign_publickey(sodium_crypto_sign_seed_keypair($seed))];
         $source = json_encode($document->snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         $snapshot = Snapshot::fromJson($source);
-        $snapshot->verify($trusted, true);
+        $snapshot->verify([], false);
         $payload = $snapshot->toJson();
         $serialized = json_decode($payload, false, flags: JSON_THROW_ON_ERROR);
         self::assertIsObject($serialized->segments);
         self::assertSame([], $serialized->flags->enabled->rules);
-        Snapshot::fromJson($payload)->verify($trusted, true);
+        Snapshot::fromJson($payload)->verify([], false);
     }
 
     public function testSharedRevisionVector(): void

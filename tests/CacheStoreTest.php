@@ -27,7 +27,7 @@ final class CacheStoreTest extends TestCase
             self::fail('invalid cache was loaded');
         } catch (RuntimeException) {
         }
-        $wrong = new Snapshot([...self::snapshot(4, 4)->data(), 'project' => 'other']);
+        $wrong = new Snapshot(Integrity::seal([...self::snapshot(4, 4)->data(), 'project' => 'other']));
         $this->expectCandidateRejection($config, $wrong);
         self::assertSame($rejected, file_get_contents($path));
 
@@ -36,26 +36,22 @@ final class CacheStoreTest extends TestCase
         self::removeDirectory($directory);
     }
 
-    public function testNewlyTrustedSignedCandidateRepairsUntrustedCache(): void
+    public function testChecksumCandidateReplacesLegacySignedCache(): void
     {
         $directory = self::directory();
-        $config = new Config('conformance', 'test', cacheDir: $directory, requireSignedSnapshots: true);
+        $config = new Config('conformance', 'test', cacheDir: $directory);
         $path = $directory . '/conformance-test.json';
-        file_put_contents($path, self::snapshot(3, 3)->toJson());
         $keyPair = sodium_crypto_sign_keypair();
-        $secretKey = sodium_crypto_sign_secretkey($keyPair);
-        $publicKey = sodium_crypto_sign_publickey($keyPair);
-        $signed = new Snapshot(Integrity::seal(self::snapshot(4, 4)->data(), 'primary', $secretKey));
-
+        $signed = new Snapshot(Integrity::seal(self::snapshot(3, 3)->data(), 'primary', sodium_crypto_sign_secretkey($keyPair)));
+        file_put_contents($path, $signed->toJson());
         try {
-            CacheStore::load($config, ['primary' => $publicKey]);
-            self::fail('unsigned cache was loaded');
+            CacheStore::load($config, []);
+            self::fail('legacy signed cache was loaded');
         } catch (RuntimeException $error) {
-            self::assertStringContainsString('signature is required', $error->getMessage());
+            self::assertStringContainsString('signing is disabled', $error->getMessage());
         }
-        CacheStore::save($config, $signed, ['primary' => $publicKey]);
-
-        self::assertSame(4, CacheStore::load($config, ['primary' => $publicKey])[0]->revision());
+        CacheStore::save($config, self::snapshot(4, 4), []);
+        self::assertSame(4, CacheStore::load($config, [])[0]->revision());
         self::removeDirectory($directory);
     }
 
@@ -100,7 +96,7 @@ final class CacheStoreTest extends TestCase
                 $data = self::snapshot($i + 1, 1)->data();
                 $data['project'] = $config->project;
                 $data['environment'] = $config->environment;
-                CacheStore::save($config, new Snapshot($data), []);
+                CacheStore::save($config, new Snapshot(Integrity::seal($data)), []);
             }
             self::assertSame(1, CacheStore::load($first, [])[0]->revision());
             self::assertSame(2, CacheStore::load($second, [])[0]->revision());
@@ -117,7 +113,7 @@ final class CacheStoreTest extends TestCase
         $data['flags']['disabled']['offVariant'] = 'one';
         $data['flags']['disabled']['variants']['one'] = $value;
 
-        return new Snapshot($data);
+        return new Snapshot(Integrity::seal($data));
     }
 
     private function expectCandidateRejection(Config $config, Snapshot $snapshot): void

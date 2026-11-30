@@ -185,6 +185,24 @@ final class Snapshot
         Integrity::verify($this->document, $trustedKeys, $requireSignature);
     }
 
+    /**
+     * @internal
+     * @param array<string, string> $trustedKeys
+     */
+    public function verifyDeliveredIntegrity(array $trustedKeys, bool $requireSignature): void
+    {
+        $integrity = $this->document->integrity ?? null;
+        if ($integrity === null && !$requireSignature) {
+            throw new InvalidArgumentException('snapshot integrity is required');
+        }
+        if ($integrity instanceof \stdClass && ($integrity->signature ?? '') === ''
+                && (property_exists($integrity, 'signature') || property_exists($integrity, 'keyId')
+                    || property_exists($integrity, 'signatureAlgorithm'))) {
+            throw new InvalidArgumentException('snapshot signature metadata requires a signature');
+        }
+        $this->verify($trustedKeys, $requireSignature);
+    }
+
     /** @param array<string, mixed> $context */
     public function evaluate(string $flagKey, mixed $defaultValue, array $context = [], ?DateTimeImmutable $now = null): Resolution
     {

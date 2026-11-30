@@ -86,6 +86,20 @@ final class Config
         );
     }
 
+    /** @return array<string, mixed> */
+    public function __debugInfo(): array
+    {
+        $vars = get_object_vars($this);
+        if ($vars['apiKey'] !== '') {
+            $vars['apiKey'] = '[REDACTED]';
+        }
+        if ($vars['clientToken'] !== '') {
+            $vars['clientToken'] = '[REDACTED]';
+        }
+
+        return $vars;
+    }
+
     public function runtimeUrl(string $path): string
     {
         return rtrim($this->endpoint, '/') . ($this->clientToken !== '' ? '/v1/gfeature' : '') . $path;
@@ -93,8 +107,20 @@ final class Config
 
     private function validate(): void
     {
+        if ($this->requireSignedSnapshots || $this->trustedSigningKeys !== []) {
+            throw new InvalidArgumentException('snapshot signing is disabled');
+        }
         if ($this->project === '' || $this->environment === '') {
             throw new InvalidArgumentException('project and environment are required');
+        }
+        if (
+            $this->project === '.' || $this->project === '..' || strpbrk($this->project, "\r\n\0") !== false
+            || $this->environment === '.' || $this->environment === '..' || strpbrk($this->environment, "\r\n\0") !== false
+        ) {
+            throw new InvalidArgumentException('project and environment must not be dot segments or contain control characters');
+        }
+        if (strpbrk($this->apiKey, "\r\n") !== false) {
+            throw new InvalidArgumentException('apiKey contains a newline');
         }
         if (!is_finite($this->timeoutMs) || !is_finite($this->refreshIntervalMs) || !is_finite($this->maxStaleMs) || !is_finite($this->retryInitialMs) || $this->timeoutMs <= 0 || $this->refreshIntervalMs <= 0 || $this->maxStaleMs <= 0 || $this->retryInitialMs <= 0) {
             throw new InvalidArgumentException('timeout and refresh durations must be positive');
@@ -121,6 +147,9 @@ final class Config
             throw new InvalidArgumentException('local snapshot mode requires endpoint, initial snapshot, or cache directory');
         }
         if ($this->endpoint !== '') {
+            if (strpbrk($this->endpoint, "\r\n\0") !== false) {
+                throw new InvalidArgumentException('endpoint must not contain control characters');
+            }
             $parts = parse_url($this->endpoint);
             if (
                 $parts === false
@@ -150,7 +179,7 @@ final class Config
         if ($value === '') {
             return $default;
         }
-        if (preg_match('/^([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)?$/', $value, $matches) !== 1) {
+        if (preg_match('/^([0-9]+(?:\.[0-9]+)?)(ms|s|m|h)?$/D', $value, $matches) !== 1) {
             throw new InvalidArgumentException("invalid duration {$value}");
         }
         $factor = match ($matches[2] ?? 'ms') {

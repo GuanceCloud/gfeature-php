@@ -21,7 +21,7 @@ final class Transport
      * @param array<string, string> $extraHeaders
      * @throws JsonException
      */
-    public function request(string $method, string $url, ?array $body = null, array $extraHeaders = []): HttpResponse
+    public function request(string $method, string $url, ?array $body = null, array $extraHeaders = [], bool $snapshotResponse = false): HttpResponse
     {
         $payload = $body === null ? null : json_encode($body, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
         if ($payload !== null && strlen($payload) > $this->config->maxPayloadBytes) {
@@ -32,6 +32,10 @@ final class Transport
             $headers['Content-Type'] = 'application/json';
         }
 
+        if ($snapshotResponse && $this->http instanceof NativeHttpTransport) {
+            return $this->http->request($method, $this->url($url), $headers, $payload,
+                $this->config->timeoutMs, $this->config->maxPayloadBytes, snapshotResponse: true);
+        }
         return $this->http->request($method, $this->url($url), $headers, $payload, $this->config->timeoutMs, $this->config->maxPayloadBytes);
     }
 
@@ -76,7 +80,7 @@ final class Transport
      */
     private function headers(array $extra): array
     {
-        $headers = ['Accept' => 'application/json', 'User-Agent' => 'gfeature-php/' . Version::VERSION] + $extra;
+        $headers = $extra + ['Accept' => 'application/json', 'User-Agent' => 'gfeature-php/' . Version::VERSION];
         $token = $this->config->tokenSource !== null ? ($this->config->tokenSource)() : ($this->config->clientToken !== '' ? $this->config->clientToken : $this->config->apiKey);
         if ($token !== '') {
             if (str_contains($token, "\r") || str_contains($token, "\n")) {

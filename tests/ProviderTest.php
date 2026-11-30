@@ -70,17 +70,14 @@ final class ProviderTest extends TestCase
         )));
     }
 
-    public function testSignedRawInitialSnapshotPreservesJsonObjectTypes(): void
+    public function testChecksumRawInitialSnapshotPreservesJsonObjectTypes(): void
     {
-        $payload = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/cache-roundtrip.json');
+        $payload = file_get_contents(dirname(__DIR__) . '/testdata/integrity-v1/checksum-roundtrip.json');
         self::assertIsString($payload);
         $vector = json_decode($payload, false, flags: JSON_THROW_ON_ERROR);
         $snapshot = json_encode($vector->snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        $publicKey = base64_decode($vector->publicKeyBase64, true);
-        self::assertIsString($publicKey);
         $provider = new GFeatureProvider(new Config(
             project: 'integrity', environment: 'test', initialSnapshot: $snapshot,
-            trustedSigningKeys: [$vector->keyId => $publicKey], requireSignedSnapshots: true,
             telemetry: new TelemetryConfig(disabled: true),
         ));
         try {
@@ -122,6 +119,10 @@ final class ProviderTest extends TestCase
         self::assertSame(0, $provider->resolveIntegerValue('disabled', 9_007_199_254_740_992)->getValue());
         self::assertSame(0.0, $provider->resolveFloatValue('disabled', 99.0)->getValue());
         self::assertSame(['answer' => 42], $provider->resolveObjectValue('object', [])->getValue());
+        $read = $provider->resolveWithMetadata('text', 'fallback');
+        self::assertSame('hello', $read->value);
+        self::assertSame((int) $snapshot['revision'], $read->metadata['gfeature.snapshot_revision']);
+        self::assertArrayNotHasKey('gfeature.snapshot_revision', $provider->resolveWithMetadata('text', false)->metadata);
         self::assertNotEmpty($provider->getHooks());
         self::assertSame(ProviderState::READY, $provider->diagnostics()->state);
         $provider->shutdown();
@@ -228,7 +229,7 @@ final class ProviderTest extends TestCase
         $transport = new FakeHttpTransport();
         $transport->responses = [
             new HttpResponse(204, [], ''),
-            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"variant":"on","reason":"TARGETING_MATCH","metadata":{"revision":7}}'),
+            new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"variant":"on","reason":"TARGETING_MATCH","metadata":{"gfeature.snapshot_revision":7}}'),
             new HttpResponse(503, [], '{"errorCode":"GENERAL"}'),
             new HttpResponse(200, [], '{"key":"remote","value":false,"variant":"off","reason":"SPLIT"}'),
         ];
@@ -242,18 +243,21 @@ final class ProviderTest extends TestCase
             tokenSource: function () use (&$calls): string { return 'token-' . ++$calls; },
             telemetry: new TelemetryConfig(disabled: true),
         ));
-        $result = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1', new Attributes(['country' => 'SG'])));
-        self::assertTrue($result->getValue());
-        self::assertSame('on', $result->getVariant());
+        $result = $provider->resolveWithMetadata('remote', false, new EvaluationContext('user-1', new Attributes(['country' => 'SG'])));
+        self::assertTrue($result->value);
+        self::assertSame('on', $result->variant);
+        self::assertSame(7, $result->metadata['gfeature.snapshot_revision']);
         $other = new EvaluationContext('user-2');
-        $failed = $provider->resolveBooleanValue('remote', false, $other);
-        self::assertFalse($failed->getValue());
-        self::assertNull($failed->getVariant());
-        self::assertSame('GENERAL', $failed->getError()?->getResolutionErrorCode()->getValue());
-        $recovered = $provider->resolveBooleanValue('remote', true, $other);
-        self::assertFalse($recovered->getValue());
-        self::assertSame('off', $recovered->getVariant());
-        self::assertNull($recovered->getError());
+        $failed = $provider->resolveWithMetadata('remote', false, $other);
+        self::assertFalse($failed->value);
+        self::assertNull($failed->variant);
+        self::assertSame('GENERAL', $failed->errorCode);
+        $recovered = $provider->resolveWithMetadata('remote', true, $other);
+        self::assertFalse($recovered->value);
+        self::assertSame('off', $recovered->variant);
+        self::assertSame('', $recovered->errorCode);
+        self::assertArrayNotHasKey('gfeature.snapshot_revision', $recovered->metadata);
+        self::assertArrayNotHasKey('gfeature.snapshot_revision', $failed->metadata);
         self::assertCount(4, $transport->requests);
         self::assertSame('token-1', $transport->requests[0][2]['X-Token']);
         foreach (['user-1', 'user-2', 'user-2'] as $index => $subject) {
