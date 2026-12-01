@@ -53,8 +53,8 @@ final class Transport
         if ($this->config->clientToken === '') {
             return $url;
         }
-        return $url . '?project=' . rawurlencode($this->config->project)
-            . '&environment=' . rawurlencode($this->config->environment) . '&to_headless=true';
+        $project = $this->config->project === '' ? '' : 'project=' . rawurlencode($this->config->project) . '&';
+        return $url . '?' . $project . 'environment=' . rawurlencode($this->config->environment) . '&to_headless=true';
     }
 
     /** @return array<string, mixed> */

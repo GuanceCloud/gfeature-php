@@ -62,6 +62,7 @@ final class CacheStore
             throw new RuntimeException('cache path must not be a symbolic link');
         }
         if (!is_file($path)) {
+            if ($config->project === '') return null;
             $name = self::safe($config->project) . '-' . self::safe($config->environment) . '.json';
             $path = $config->cacheDir . DIRECTORY_SEPARATOR . $name;
             clearstatcache(true, $path);
@@ -99,7 +100,7 @@ final class CacheStore
         try {
             $snapshot = Snapshot::fromJson($payload);
             $snapshot->verifyDeliveredIntegrity($trustedKeys, $config->requireSignedSnapshots);
-            if ($snapshot->project() !== $config->project || $snapshot->environment() !== $config->environment) {
+            if (!$config->matchesScope($snapshot)) {
                 throw new InvalidArgumentException('cache snapshot scope mismatch');
             }
         } catch (JsonException|InvalidArgumentException $error) {
@@ -120,7 +121,7 @@ final class CacheStore
             return;
         }
         $snapshot->verifyDeliveredIntegrity($trustedKeys, $config->requireSignedSnapshots);
-        if ($snapshot->project() !== $config->project || $snapshot->environment() !== $config->environment) {
+        if (!$config->matchesScope($snapshot)) {
             throw new InvalidArgumentException('snapshot cache scope mismatch');
         }
         $payload = $snapshot->toJson();

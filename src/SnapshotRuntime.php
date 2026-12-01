@@ -531,8 +531,8 @@ final class SnapshotRuntime
 
     private function verifyScope(Snapshot $snapshot): void
     {
-        if ($snapshot->project() !== $this->config->project || $snapshot->environment() !== $this->config->environment) {
-            throw new \InvalidArgumentException("snapshot scope is {$snapshot->project()}/{$snapshot->environment()}, want {$this->config->project}/{$this->config->environment}");
+        if (!$this->config->matchesScope($snapshot)) {
+            throw new \InvalidArgumentException("snapshot scope mismatch (project {$snapshot->project()}, environment {$snapshot->environment()})");
         }
     }
 

@@ -18,8 +18,8 @@ final class Config
      * @param callable(TrackingEvent): void|null $trackingHandler
      */
     public function __construct(
-        public readonly string $project,
-        public readonly string $environment,
+        public readonly string $project = '',
+        public readonly string $environment = '',
         public readonly string $endpoint = '',
         public readonly string $apiKey = '',
         public readonly mixed $tokenSource = null,
@@ -105,13 +105,23 @@ final class Config
         return rtrim($this->endpoint, '/') . ($this->clientToken !== '' ? '/v1/gfeature' : '') . $path;
     }
 
+    /** @internal */
+    public function matchesScope(Snapshot $snapshot): bool
+    {
+        return $snapshot->environment() === $this->environment
+            && ($this->clientToken !== '' || $snapshot->project() === $this->project);
+    }
+
     private function validate(): void
     {
         if ($this->requireSignedSnapshots || $this->trustedSigningKeys !== []) {
             throw new InvalidArgumentException('snapshot signing is disabled');
         }
-        if ($this->project === '' || $this->environment === '') {
-            throw new InvalidArgumentException('project and environment are required');
+        if ($this->environment === '') {
+            throw new InvalidArgumentException('environment is required');
+        }
+        if ($this->project === '' && $this->clientToken === '') {
+            throw new InvalidArgumentException('project is required without a Client Token');
         }
         if (
             $this->project === '.' || $this->project === '..' || strpbrk($this->project, "\r\n\0") !== false

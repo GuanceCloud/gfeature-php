@@ -1,17 +1,13 @@
 # GFeature PHP Provider
 
 `gfeature/openfeature-provider` is the PHP OpenFeature Provider for GFeature's
-snapshot and OFREP contracts. It targets PHP 8.1+,
-`open-feature/sdk` 2.2.x, OpenFeature specification 0.5.1, snapshot schema 1,
-evaluator 1, and integrity 1.
+snapshot and OFREP contracts. It requires PHP 8.1 or later.
 
-Stable releases start at `0.3.0`. Once the GitHub tag is available,
-register the repository with Composer and install the tagged version. Composer records the selected commit in your
-application's `composer.lock`. The Git identity used by Composer needs read access.
+To add the published provider to your application, register its repository with Composer.
 
 ```sh
-composer config repositories.gfeature git git@github.com:GuanceCloud/gfeature-php.git
-composer require gfeature/openfeature-provider:0.3.0
+composer config repositories.gfeature git https://github.com/GuanceCloud/gfeature-php.git
+composer require gfeature/openfeature-provider
 ```
 
 **For the default OTel metrics path and for tracing, configure OpenTelemetry.**
@@ -26,16 +22,20 @@ can also prepare this setup in Composer project mode.
 
 ## Send metrics to the gfeature measurement
 
-For both local snapshot and remote OFREP evaluation, set these variables before
-starting the application. Use your DataKit HTTP writer and your application service name.
+For local snapshot or remote OFREP evaluation, select the DataKit exporter and
+set the URL of your DataKit HTTP metric writer before starting the application.
 
 ```sh
 export GFEATURE_METRICS_EXPORTER=datakit
 export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-export OTEL_SERVICE_NAME='<YOUR_SERVICE_NAME>'
+# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
 ```
 
-Set the four [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
+`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
+`gfeature` and the writer omits the `service` tag. Set it to your application's
+service name to filter by service.
+
+Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
 
 From the PHP SDK directory containing `composer.json`, install the dependencies for the [PHP example](examples/read-flag.php).
 
@@ -51,33 +51,38 @@ GFEATURE_MODE=remote_ofrep php examples/read-flag.php
 Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
 
 In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `service` and `gfeature_outcome=success`, then group by
+time window. Filter on `gfeature_outcome=success`, then group by
 `feature_flag_result_variant`. Each point contains the increment for that
 interval. Duration fields use milliseconds and include cumulative buckets.
 
 PHP flushes at provider shutdown or request teardown. For a long-running worker,
 call `$provider->flushMetrics()` from its timer (for example, every ten seconds).
 
-The default `otel` mode delegates metrics to your application's OpenTelemetry
-provider. With DataKit's default OTLP mapping, select `otel_service` for that
-mode and for data collected before switching. Traces use your application's
-OpenTelemetry tracer in both modes. To roll back, set `GFEATURE_METRICS_EXPORTER=otel`
-and switch the dashboard back at the same time.
+Tracing uses the application's OpenTelemetry tracer. To return metric export to the
+application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
 
 ## Local and remote evaluation
 
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its four
+[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
 `GFEATURE_*` connection settings. For a published flag, set the following in your application
 shell and substitute its Boolean flag key in the example.
 
 ```sh
 export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
 export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_PROJECT='<YOUR_WORKSPACE_UUID>'
 export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
+# export GFEATURE_PROJECT=checkout  # Optional business name.
 ```
 
-Save this as `read-flag.php` next to your application's `composer.json`.
+Choose a name such as `checkout` or
+`growth-experiment` if you want to label SDK telemetry. The SDK sends
+`project` only when configured. Kodo uses the Client Token to select the
+workspace, so both settings read the same flags for the same environment and context.
+
+For a direct-center connection, use the project in that center’s snapshot.
+The bundled mock uses `demo`.
+
+To run this example with the accompanying SDK source, run `composer install` in the PHP SDK directory and save `read-flag.php` next to its `composer.json`.
 
 ```php
 <?php
@@ -121,7 +126,8 @@ With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
 ### 1. Install GFeature and OpenTelemetry
 
 In the same application, add the OpenTelemetry SDK, OTLP exporters and HTTP
-transport used by the example.
+transport used by the example. GFeature sends its own metric deltas directly
+to DataKit. The OTLP exporters handle traces and other application metrics.
 
 ```bash
 composer require open-telemetry/sdk open-telemetry/exporter-otlp php-http/guzzle7-adapter
@@ -174,7 +180,9 @@ export GFEATURE_PROJECT=demo
 export GFEATURE_ENVIRONMENT=development
 
 export OTEL_PHP_AUTOLOAD_ENABLED=true
-export OTEL_SERVICE_NAME=gfeature-php-demo
+export OTEL_SERVICE_NAME=gfeature-php-demo  # Optional. The APM example below filters by this name.
+export GFEATURE_METRICS_EXPORTER=datakit
+export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
 export OTEL_TRACES_EXPORTER=otlp
 export OTEL_METRICS_EXPORTER=otlp
 export OTEL_LOGS_EXPORTER=none
@@ -237,17 +245,16 @@ Run `php demo.php` from the application directory. The SDK flushes its exporters
 2. In Guance **APM → Traces**, select the last 15 minutes, filter by service
    `gfeature-php-demo`, and open a `gfeature.evaluate` span. Check
    `feature_flag.key=demo.enabled` and `feature_flag.result.variant=on`.
-3. In **Metrics**, select the `otel_service` measurement and check
-   `gfeature.evaluations`. DataKit expands the duration histogram into fields
-   such as `gfeature.evaluation.duration_bucket`,
-   `gfeature.evaluation.duration_count`, and `gfeature.evaluation.duration_sum`.
-   The CLI demo flushes metrics when the OpenTelemetry SDK shuts down.
+3. In Guance **Metrics**, select the `gfeature` measurement and filter by
+   `gfeature_outcome=success`. Sum `gfeature.evaluations`
+   over the run and group by `feature_flag_result_variant`. One successful read
+   of the demo flag adds one to `on`. For latency, inspect
+   the number of timed reads in `gfeature.evaluation.duration_count` and their
+   total milliseconds in `gfeature.evaluation.duration_sum`.
 
-If traces appear and counts are missing, verify
-`OTEL_PHP_AUTOLOAD_ENABLED=true` and `OTEL_METRICS_EXPORTER=otlp` in the
-PHP process or PHP-FPM worker. Check that DataKit receives
-`POST /otel/v1/metrics`. If `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT` is set, it
-overrides the shared endpoint and must include the full metrics path.
+If traces arrive but counts are missing, confirm the running service has
+`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
+`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Use Beacon to initialize OpenTelemetry
 
@@ -328,12 +335,10 @@ common attributes. Their outcome is on the metrics. Failed operations set
 the span error status and record an exception.
 SSE events, hooks, and tracking calls contribute counters in PHP.
 
-In Guance Metrics with the default OTel exporter, select `otel_service` and the `gfeature.evaluations` field.
-For evaluation counts per flag and variant, group by the extracted tags
-`feature_flag_key` and `feature_flag_result_variant` when they are available.
-DataKit replaces dots with underscores in extracted attribute names. Histogram fields carry suffixes such as
-`gfeature.evaluation.duration_count` and `gfeature.evaluation.duration_sum`.
-See [DataKit tag and metric conversion](https://docs.guance.com/integrations/opentelemetry/).
+The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
+Dotted attribute names become underscore-separated tags. Instrument names retain
+their dots, as in `gfeature.evaluation.duration_count`.
 
 ## Evaluation modes and advanced configuration
 
@@ -394,9 +399,9 @@ Run `composer verify` before packaging.
 ## Guance DataWay
 
 Set `GFEATURE_ENDPOINT` to the site URL and `GFEATURE_CLIENT_TOKEN` to the workspace
-Client Token. Set `GFEATURE_PROJECT` and `GFEATURE_ENVIRONMENT` to the published scope.
+Client Token. Set `GFEATURE_ENVIRONMENT` to the published environment key.
+`GFEATURE_PROJECT` is optional on DataWay.
 See [SDK setup and the local mock](docs/sdk-setup.md#connect-through-guance-dataway).
-
 
 When a snapshot request is refused or a published view is explicitly empty, the
 provider stops evaluating the previous snapshot. The built-in cache records the
