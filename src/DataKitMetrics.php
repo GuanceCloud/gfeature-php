@@ -55,7 +55,7 @@ final class DataKitMetrics
     {
         $tags = $this->resource;
         foreach ($attributes as $key => $v) {
-            $label = (string) $v;
+            $label = is_bool($v) || is_float($v) ? (string) json_encode($v, JSON_THROW_ON_ERROR) : (string) $v;
             if (strlen($label) > 512) return;
             $tags[str_replace('.', '_', $key)] = $label;
         }

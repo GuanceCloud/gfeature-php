@@ -21,6 +21,11 @@ final class Telemetry
     private \OpenTelemetry\API\Logs\LoggerInterface $logs;
     /** @var array<non-empty-string, bool|float|int|string> */
     private array $base;
+    private const METRIC_KEYS = ['gfeature.flag_version', 'gfeature.snapshot_revision', 'gfeature.source', 'gfeature.rule_id'];
+    private const EVENT_KEYS = ['gfeature.override', 'gfeature.prerequisite_flag', 'gfeature.prerequisite_variant',
+        'gfeature.evaluation_reason', 'gfeature.snapshot_age_ms'];
+    /** @var array<string, true> */
+    private array $metricKeys;
     private TracerInterface $tracer;
     private ?DataKitMetrics $direct;
     private CounterInterface|DataKitInstrument $evaluations;
@@ -37,6 +42,7 @@ final class Telemetry
     public function __construct(Config $config)
     {
         $telemetry = $config->telemetry ?? new TelemetryConfig();
+        $this->metricKeys = array_fill_keys(array_merge(self::METRIC_KEYS, $telemetry->metricMetadataKeys), true);
         $this->enabled = !$telemetry->disabled;
         $this->logs = Globals::loggerProvider()->getLogger('gfeature-php', Version::VERSION);
         $this->base = [
@@ -104,8 +110,16 @@ final class Telemetry
                 'feature_flag.result.variant' => $resolution->variant ?? '',
                 'error.type' => $resolution->errorCode,
             ]);
-            $this->evaluations->add(1, $result);
-            $this->evaluationDuration->record((hrtime(true) - $started) / 1_000_000, $result);
+            $metricAttrs = $result;
+            foreach ($resolution->metadata as $key => $value) {
+                $name = self::metadataName((string) $key);
+                $result[$name] = $value;
+                if (isset($this->metricKeys[$key]) && (!is_string($value) || strlen($value) <= 512)) {
+                    $metricAttrs[$name] = $value;
+                }
+            }
+            $this->evaluations->add(1, $metricAttrs);
+            $this->evaluationDuration->record((hrtime(true) - $started) / 1_000_000, $metricAttrs);
             $this->logs->logRecordBuilder()->setBody('gfeature.evaluate')
                 ->setSeverityNumber(\OpenTelemetry\API\Logs\Severity::INFO)->setAttributes($result)->emit();
             $span->setAttributes($result);
@@ -116,6 +130,15 @@ final class Telemetry
             $scope->detach();
             $span->end();
         }
+    }
+
+    /** @return non-empty-string */
+    private static function metadataName(string $key): string
+    {
+        if (in_array($key, self::METRIC_KEYS, true) || in_array($key, self::EVENT_KEYS, true)) {
+            return str_replace('.', '_', $key);
+        }
+        return 'gfeature_meta_' . preg_replace_callback('/[^a-z0-9]/', static fn(array $m): string => '_' . bin2hex($m[0]), $key);
     }
 
     /** @param non-empty-string $name */

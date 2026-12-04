@@ -15,6 +15,8 @@ final class TelemetryConfig
         public readonly ?MeterProviderInterface $meterProvider = null,
         /** @var (\Closure(): list<string>)|null Deprecated compatibility option, ignored by the provider. */
         public readonly ?\Closure $exportedPipelines = null,
+        /** @var list<string> Additional original metadata keys to use as metric dimensions. */
+        public readonly array $metricMetadataKeys = [],
     ) {
     }
 }

@@ -7,7 +7,7 @@ Enable the PHP `mbstring` and `sodium` extensions. In your application directory
 
 ```sh
 composer config repositories.gfeature git https://github.com/GuanceCloud/gfeature-php.git
-composer require gfeature/openfeature-provider:0.5.0
+composer require gfeature/openfeature-provider:0.6.0
 ```
 
 For OTel export, enable the OpenTelemetry SDK through Composer autoload before registering
@@ -193,6 +193,8 @@ payments by group or sum revenue, pass the evaluated variant and payment
 value to your business analytics through the tracking handler.
 Call `$provider->track('<EVENT_NAME>', $context, $eventValue, $attributes)`
 to pass a payment value and attributes to the PHP handler.
+
+SDK 0.6.0 adds result metadata to evaluation logs and spans. Metrics can be grouped by flag version and snapshot revision. [Metadata fields and additional metric dimensions](docs/sdk-setup.md#evaluation-metadata)
 
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
