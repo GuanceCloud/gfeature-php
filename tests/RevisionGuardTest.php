@@ -85,12 +85,12 @@ final class RevisionGuardTest extends TestCase
     {
         $directory = sys_get_temp_dir() . '/gfeature-php-guard-' . bin2hex(random_bytes(8));
         mkdir($directory, 0750, true);
-        $cacheConfig = new Config('conformance', 'test', cacheDir: $directory);
+        $cacheConfig = MetricsFixture::config('conformance', 'test', cacheDir: $directory);
         CacheStore::save($cacheConfig, new Snapshot(Integrity::seal(self::snapshot(4, 4)->data())), []);
         $guard = new MemoryRevisionGuard();
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             'conformance', 'test', cacheDir: $directory,
-            telemetry: new TelemetryConfig(disabled: true), snapshotRevisionGuard: $guard,
+            telemetry: MetricsFixture::telemetry(), snapshotRevisionGuard: $guard,
         ));
 
         self::assertSame(4, $guard->checkpoint?->revision);
@@ -104,7 +104,7 @@ final class RevisionGuardTest extends TestCase
     public function testGuardIsRejectedInRemoteMode(): void
     {
         $this->expectExceptionMessage('only supported in local snapshot mode');
-        new Config(
+        MetricsFixture::config(
             'remote', 'test', endpoint: 'https://flags.example.test', mode: Mode::REMOTE_OFREP,
             snapshotRevisionGuard: new MemoryRevisionGuard(),
         );
@@ -112,9 +112,9 @@ final class RevisionGuardTest extends TestCase
 
     private static function provider(Snapshot $snapshot, SnapshotRevisionGuard $guard): GFeatureProvider
     {
-        return new GFeatureProvider(new Config(
+        return new GFeatureProvider(MetricsFixture::config(
             'conformance', 'test', initialSnapshot: $snapshot,
-            telemetry: new TelemetryConfig(disabled: true), snapshotRevisionGuard: $guard,
+            telemetry: MetricsFixture::telemetry(), snapshotRevisionGuard: $guard,
         ));
     }
 

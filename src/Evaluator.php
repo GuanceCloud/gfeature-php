@@ -215,6 +215,9 @@ final class Evaluator
         $left = $context[$attribute];
         $right = $condition['value'] ?? null;
 
+        if (in_array($operator, SemVer::OPERATORS, true)) {
+            return SemVer::matches($operator, $left, $right);
+        }
         return match ($operator) {
             'equals' => self::jsonEqual($left, $right),
             'not_equals' => !self::jsonEqual($left, $right),

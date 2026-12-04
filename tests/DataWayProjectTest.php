@@ -25,7 +25,7 @@ final class DataWayProjectTest extends TestCase
     {
         $directory = sys_get_temp_dir() . '/gfeature-optional-project-' . bin2hex(random_bytes(8));
         $transport = new FakeHttpTransport();
-        $make = static fn(string $token, string $env = 'prod'): GFeatureProvider => new GFeatureProvider(new Config(
+        $make = static fn(string $token, string $env = 'prod'): GFeatureProvider => new GFeatureProvider(MetricsFixture::config(
             project: $project, environment: $env, endpoint: 'https://test.invalid', clientToken: $token,
             cacheDir: $directory, httpTransport: $transport, disableSse: true,
         ));
@@ -82,14 +82,14 @@ final class DataWayProjectTest extends TestCase
             'mode' => Mode::REMOTE_OFREP, 'disableRemoteHealthCheck' => true, 'httpTransport' => $transport];
         foreach ([[], ['project' => 'checkout']] as $scope) {
             $transport->responses[] = new HttpResponse(200, [], '{"key":"hello","value":"ok","variant":"a","reason":"STATIC"}');
-            $provider = new GFeatureProvider(new Config(...($scope + $options)));
+            $provider = new GFeatureProvider(MetricsFixture::config(...($scope + $options)));
             try {
                 self::assertSame('ok', $provider->resolveStringValue('hello', 'fallback')->getValue());
                 self::assertSame($scope + ['environment' => 'prod', 'to_headless' => 'true'], self::lastQuery($transport));
             } finally { $provider->shutdown(); }
         }
         $this->expectException(\InvalidArgumentException::class);
-        new Config(environment: 'prod', endpoint: 'https://center.invalid');
+        MetricsFixture::config(environment: 'prod', endpoint: 'https://center.invalid');
     }
 
     /** @return array<string, mixed> */

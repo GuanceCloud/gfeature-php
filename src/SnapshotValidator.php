@@ -13,6 +13,7 @@ final class SnapshotValidator
     public const MAX_PREREQUISITE_DEPTH = 64;
     public const MAX_JSON_NODES = 100_000;
     private const OPERATORS = [
+        ...SemVer::OPERATORS,
         'equals', 'not_equals', 'starts_with', 'ends_with', 'greater_than',
         'greater_or_equal', 'less_than', 'less_or_equal', 'in', 'not_in', 'exists',
     ];
@@ -257,6 +258,9 @@ final class SnapshotValidator
         $operator = is_array($condition) ? ($condition['operator'] ?? null) : null;
         if (!is_string($attribute) || $attribute === '' || !is_string($operator) || !in_array($operator, self::OPERATORS, true)) {
             throw new InvalidArgumentException('condition has an invalid attribute or operator');
+        }
+        if (in_array($operator, SemVer::OPERATORS, true) && SemVer::parse($condition['value'] ?? null) === null) {
+            throw new InvalidArgumentException("operator {$operator} requires a valid version string");
         }
         if (in_array($operator, ['equals', 'not_equals'], true) && !isset($condition['value'])) {
             throw new InvalidArgumentException("operator {$operator} requires value");

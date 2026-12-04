@@ -29,7 +29,7 @@ final class ProviderTest extends TestCase
         $literal = '2026-01-01T08:00:00.120+08:00';
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
         $seen = [];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot,
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot,
             trackingHandler: static function (TrackingEvent $event) use (&$seen): void { $seen = $event->context; }));
         try {
             $provider->track('paid', new EvaluationContext('member', new Attributes([
@@ -51,7 +51,7 @@ final class ProviderTest extends TestCase
             "variants":{"0":"control","1":"treatment"},
             "rules":[{"id":"experiment","percentage":[{"variant":"1","weight":10000}]}]}}}';
         foreach ([$json, json_decode($json, true, flags: JSON_THROW_ON_ERROR)] as $source) {
-            $provider = new GFeatureProvider(new Config('shop', 'test', initialSnapshot: $source));
+            $provider = new GFeatureProvider(MetricsFixture::config('shop', 'test', initialSnapshot: $source));
             try {
                 $control = $provider->resolveStringValue('checkout', 'fallback');
                 self::assertSame('control', $control->getValue());
@@ -65,7 +65,7 @@ final class ProviderTest extends TestCase
             }
         }
         $this->expectException(\InvalidArgumentException::class);
-        new GFeatureProvider(new Config('shop', 'test', initialSnapshot: str_replace(
+        new GFeatureProvider(MetricsFixture::config('shop', 'test', initialSnapshot: str_replace(
             '{"0":"control","1":"treatment"}', '["control","treatment"]', $json
         )));
     }
@@ -76,9 +76,9 @@ final class ProviderTest extends TestCase
         self::assertIsString($payload);
         $vector = json_decode($payload, false, flags: JSON_THROW_ON_ERROR);
         $snapshot = json_encode($vector->snapshot, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'integrity', environment: 'test', initialSnapshot: $snapshot,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         try {
             self::assertSame(1, $provider->diagnostics()->revision);
@@ -96,7 +96,7 @@ final class ProviderTest extends TestCase
             'conditions' => [['attribute' => 'account', 'operator' => 'equals', 'value' => ['profile' => (object) []]]],
             'serve' => ['variant' => 'on'],
         ]];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot));
         try {
             $withProfile = new EvaluationContext('member', new Attributes(['account' => ['profile' => (object) []]]));
             $withList = new EvaluationContext('member', new Attributes(['account' => ['profile' => []]]));
@@ -112,7 +112,7 @@ final class ProviderTest extends TestCase
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
         $snapshot['flags']['text'] = ['key' => 'text', 'type' => 'string', 'enabled' => true, 'offVariant' => 'value', 'variants' => ['value' => 'hello']];
         $snapshot['flags']['object'] = ['key' => 'object', 'type' => 'object', 'enabled' => true, 'offVariant' => 'value', 'variants' => ['value' => ['answer' => 42]]];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot));
         self::assertTrue($provider->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'))->getValue());
         self::assertSame('hello', $provider->resolveStringValue('text', 'fallback')->getValue());
         self::assertSame(0, $provider->resolveIntegerValue('disabled', 99)->getValue());
@@ -148,9 +148,9 @@ final class ProviderTest extends TestCase
     public function testShutdownIsTerminal(): void
     {
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             'conformance', 'test', initialSnapshot: $snapshot,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         $provider->shutdown();
 
@@ -168,7 +168,7 @@ final class ProviderTest extends TestCase
             'offVariant' => 'value',
             'variants' => ['value' => 1.5],
         ];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: MetricsFixture::telemetry()));
         $details = $provider->resolveIntegerValue('huge', 17);
 
         self::assertSame(17, $details->getValue());
@@ -178,7 +178,7 @@ final class ProviderTest extends TestCase
     public function testNonInteroperableContextNumbersReturnInvalidContext(): void
     {
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: MetricsFixture::telemetry()));
         foreach ([NAN, INF, 9_007_199_254_740_992] as $value) {
             $details = $provider->resolveBooleanValue(
                 'rollout', false,
@@ -217,7 +217,7 @@ final class ProviderTest extends TestCase
     public function testProviderWorksThroughOpenFeatureApi(): void
     {
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(disabled: true)));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: MetricsFixture::telemetry()));
         $api = OpenFeatureAPI::getInstance();
         $api->setProvider($provider);
         $client = $api->getClient();
@@ -234,14 +234,14 @@ final class ProviderTest extends TestCase
             new HttpResponse(200, [], '{"key":"remote","value":false,"variant":"off","reason":"SPLIT"}'),
         ];
         $calls = 0;
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'remote',
             environment: 'test',
             endpoint: 'https://flags.example.test',
             mode: Mode::REMOTE_OFREP,
             httpTransport: $transport,
             tokenSource: function () use (&$calls): string { return 'token-' . ++$calls; },
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         $result = $provider->resolveWithMetadata('remote', false, new EvaluationContext('user-1', new Attributes(['country' => 'SG'])));
         self::assertTrue($result->value);
@@ -275,10 +275,10 @@ final class ProviderTest extends TestCase
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","reason":"DEFAULT"}'),
             new HttpResponse(200, [], '{"key":"remote","reason":"SPLIT","variant":"B"}'),
         ];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
             mode: Mode::REMOTE_OFREP, httpTransport: $transport,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         $fallback = 9_007_199_254_740_992;
         $details = $provider->resolveIntegerValue('remote', $fallback, new EvaluationContext('user-1'));
@@ -297,10 +297,10 @@ final class ProviderTest extends TestCase
             new HttpResponse(204, [], ''),
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":null,"reason":"TARGETING_MATCH"}'),
         ];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
             mode: Mode::REMOTE_OFREP, httpTransport: $transport,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
 
         $details = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
@@ -316,10 +316,10 @@ final class ProviderTest extends TestCase
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"metadata":"bad"}'),
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"errorCode":{"bad":1}}'),
         ];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'remote', environment: 'test', endpoint: 'https://flags.example.test',
             mode: Mode::REMOTE_OFREP, httpTransport: $transport,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
 
         $metadata = $provider->resolveBooleanValue('remote', false, new EvaluationContext('user-1'));
@@ -338,15 +338,23 @@ final class ProviderTest extends TestCase
                 && $attributes['gfeature.error_code'] === 'TYPE_MISMATCH'
                 && $attributes['feature_flag.result.variant'] === ''
         ));
+        $collecting = MetricsFixture::telemetry();
+        $sdk = $collecting->meterProvider->getMeter("gfeature-php");
         $meter = $this->createStub(MeterInterface::class);
+        $collected = $sdk->createCounter('gfeature.evaluations');
+        $evaluationCounter = $this->createStub(CounterInterface::class);
+        $evaluationCounter->method('add')->willReturnCallback(static function ($value, $attributes) use ($collected, $counter): void {
+            $collected->add($value, $attributes);
+            if ($value > 0) $counter->add($value, $attributes);
+        });
         $meter->method('createCounter')->willReturnCallback(fn (string $name): CounterInterface =>
-            $name === 'gfeature.evaluations' ? $counter : $this->createStub(CounterInterface::class)
+            $name === 'gfeature.evaluations' ? $evaluationCounter : $sdk->createCounter($name)
         );
         $meters = $this->createStub(MeterProviderInterface::class);
         $meters->method('getMeter')->willReturn($meter);
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
         $snapshot['flags']['disabled']['variants']['zero'] = 0.5;
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(meterProvider: $meters)));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(meterProvider: $meters, exportedPipelines: $collecting->exportedPipelines)));
         try {
             self::assertSame(42, $provider->resolveIntegerValue('disabled', 42)->getValue());
         } finally {
@@ -365,16 +373,17 @@ final class ProviderTest extends TestCase
             }
             public function shutdown(): void { ++$this->ownership->shutdowns; }
         };
-        $meterProvider = new class($ownership) implements MeterProviderInterface {
-            public function __construct(public object $ownership) {}
+        $collecting = MetricsFixture::telemetry();
+        $meterProvider = new class($ownership, $collecting->meterProvider) implements MeterProviderInterface {
+            public function __construct(public object $ownership, public MeterProviderInterface $sdk) {}
             public function getMeter(string $name, ?string $version = null, ?string $schemaUrl = null, iterable $attributes = []): MeterInterface
             {
-                return Globals::meterProvider()->getMeter($name, $version, $schemaUrl, $attributes);
+                return $this->sdk->getMeter($name, $version, $schemaUrl, $attributes);
             }
             public function shutdown(): void { ++$this->ownership->shutdowns; }
         };
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(tracerProvider: $tracerProvider, meterProvider: $meterProvider)));
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: new TelemetryConfig(tracerProvider: $tracerProvider, meterProvider: $meterProvider, exportedPipelines: $collecting->exportedPipelines)));
         $provider->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'));
         $provider->shutdown();
         self::assertSame(0, $ownership->shutdowns);
@@ -384,12 +393,12 @@ final class ProviderTest extends TestCase
     {
         $snapshot = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
         $captured = null;
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'conformance',
             environment: 'test',
             initialSnapshot: $snapshot,
             trackingHandler: function (TrackingEvent $event) use (&$captured): void { $captured = $event; },
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         $provider->track(
             'checkout',

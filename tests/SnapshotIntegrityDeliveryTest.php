@@ -97,11 +97,11 @@ final class SnapshotIntegrityDeliveryTest extends TestCase
     private static function config(
         string $cache, string $endpoint, FakeHttpTransport $transport, bool $requireSignature = false,
     ): Config {
-        return new Config(
+        return MetricsFixture::config(
             'ws1', 'prod', endpoint: $endpoint, cacheDir: $cache, httpTransport: $transport,
             maxStaleMs: 3650 * 24 * 60 * 60 * 1000, disableSse: true, refreshIntervalMs: 3_600_000,
             retryInitialMs: 3_600_000, retryMaxMs: 3_600_000,
-            requireSignedSnapshots: $requireSignature, telemetry: new TelemetryConfig(disabled: true),
+            requireSignedSnapshots: $requireSignature, telemetry: MetricsFixture::telemetry(),
         );
     }
 

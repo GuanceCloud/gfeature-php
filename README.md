@@ -3,15 +3,14 @@
 `gfeature/openfeature-provider` is the PHP OpenFeature Provider for GFeature's
 snapshot and OFREP contracts. It requires PHP 8.1 or later.
 
-To add the published provider to your application, register its repository with Composer.
+Enable the PHP `mbstring` and `sodium` extensions. In your application directory, register its repository with Composer.
 
 ```sh
 composer config repositories.gfeature git https://github.com/GuanceCloud/gfeature-php.git
-composer require gfeature/openfeature-provider
+composer require gfeature/openfeature-provider:0.5.0
 ```
 
-**For the default OTel metrics path and for tracing, configure OpenTelemetry.**
-Enable the OpenTelemetry SDK through Composer autoload before registering
+For OTel export, enable the OpenTelemetry SDK through Composer autoload before registering
 GFeature. The Metrics exporter sends evaluation counts and latency. The
 Trace exporter sends evaluation spans. [Beacon](#use-beacon-to-initialize-opentelemetry)
 can also prepare this setup in Composer project mode.
@@ -20,114 +19,39 @@ can also prepare this setup in Composer project mode.
 - [Register the Provider and read a flag](#read-your-first-flag)
 - [Verify in Guance](#verify-the-evaluation)
 
-## Send metrics to the gfeature measurement
+## Connect to DataWay
 
-For local snapshot or remote OFREP evaluation, select the DataKit exporter and
-set the URL of your DataKit HTTP metric writer before starting the application.
-
-```sh
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT='<YOUR_DATAKIT_BASE_URL>/v1/write/metric'
-# export OTEL_SERVICE_NAME=checkout-api  # Optional service label for filtering metrics.
-```
-
-`OTEL_SERVICE_NAME` is optional. When it is unset or empty, metrics still go to
-`gfeature` and the writer omits the `service` tag. Set it to your application's
-service name to filter by service.
-
-Set the [flag connection variables](#local-and-remote-evaluation) for your flag service or the local mock. The example reads the Boolean flag `demo.enabled` and flushes metrics on shutdown.
-
-From the PHP SDK directory containing `composer.json`, install the dependencies for the [PHP example](examples/read-flag.php).
+Replace each placeholder, including the angle brackets, with your own value. In the application shell, set the DataWay base URL, the workspace Client Token and the key of the environment where the flag is published.
 
 ```sh
-composer install
+export GFEATURE_ENDPOINT='<DATAWAY_URL>'
+export GFEATURE_CLIENT_TOKEN='<CLIENT_TOKEN>'
+export GFEATURE_ENVIRONMENT='<ENVIRONMENT_KEY>'
 ```
+
+For your first read, copy the key of a published **Boolean** flag from Feature Flags and use the stable identifier of the user or subject you want to evaluate.
 
 ```sh
-GFEATURE_MODE=local_snapshot php examples/read-flag.php
-GFEATURE_MODE=remote_ofrep php examples/read-flag.php
+export FLAG_KEY='<FLAG_KEY>'
+export TARGETING_KEY='<YOUR_TARGETING_KEY>'
 ```
 
-Group the evaluation count by `gfeature_mode` to see `local_snapshot` and `remote_ofrep` separately.
+The read program uses these last two values for the call. In your application, pass the current subject's ID at evaluation time. If a targeting rule uses other attributes, add the corresponding values from your application to the evaluation context.
 
-In Guance Metrics, select **gfeature** and sum **gfeature.evaluations** over the
-time window. Filter on `gfeature_outcome=success`, then group by
-`feature_flag_result_variant`. Each point contains the increment for that
-interval. Duration fields use milliseconds and include cumulative buckets.
+For rules targeting an application version, pass the version as a string under the attribute key configured in Studio. [Application version targeting](docs/sdk-setup.md#target-users-by-application-version)
 
-PHP flushes at provider shutdown or request teardown. For a long-running worker,
-call `$provider->flushMetrics()` from its timer (for example, every ten seconds).
+Choose the setup that matches your service:
 
-Tracing uses the application's OpenTelemetry tracer. To return metric export to the
-application's meter, set `GFEATURE_METRICS_EXPORTER=otel`.
-
-## Local and remote evaluation
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) and export its
-`GFEATURE_*` connection settings. For a published flag, set the following in your application
-shell and substitute its Boolean flag key in the example.
-
-```sh
-export GFEATURE_ENDPOINT='<YOUR_DATAWAY_BASE_URL>'
-export GFEATURE_CLIENT_TOKEN='<YOUR_WORKSPACE_CLIENT_TOKEN>'
-export GFEATURE_ENVIRONMENT='<YOUR_ENVIRONMENT_KEY>'
-# export GFEATURE_PROJECT=checkout  # Optional business name.
-```
-
-Choose a name such as `checkout` or
-`growth-experiment` if you want to label SDK telemetry. The SDK sends
-`project` only when configured. Kodo uses the Client Token to select the
-workspace, so both settings read the same flags for the same environment and context.
-
-For a direct-center connection, use the project in that center’s snapshot.
-The bundled mock uses `demo`.
-
-To run this example with the accompanying SDK source, run `composer install` in the PHP SDK directory and save `read-flag.php` next to its `composer.json`.
-
-```php
-<?php
-
-use GFeature\Config;
-use GFeature\GFeatureProvider;
-use OpenFeature\implementation\flags\Attributes;
-use OpenFeature\implementation\flags\EvaluationContext;
-use OpenFeature\OpenFeatureAPI;
-
-require __DIR__ . '/vendor/autoload.php';
-
-$provider = new GFeatureProvider(Config::fromEnvironment());
-try {
-    $api = OpenFeatureAPI::getInstance();
-    $api->setProvider($provider);
-    $context = new EvaluationContext('user-42', new Attributes(['plan' => 'pro']));
-    $result = $api->getClient()->getBooleanDetails('demo.enabled', false, $context);
-    printf("%s / %s / %s\n", json_encode($result->getValue()), $result->getVariant(), $result->getReason());
-} finally {
-    $provider->shutdown();
-}
-```
-
-**Local snapshot.** The provider downloads the snapshot and evaluates the rule in your process.
-
-```sh
-GFEATURE_MODE=local_snapshot php read-flag.php
-```
-
-**Remote OFREP.** The provider sends the flag key and evaluation context to the endpoint for each read.
-
-```sh
-GFEATURE_MODE=remote_ofrep php read-flag.php
-```
-
-With the bundled mock, both runs print `true / on / TARGETING_MATCH`.
+- **New OTel exporter or Beacon agent.** Copy the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. The commands reuse the URL and token above.
+- **Existing metrics pipeline.** Keep a working DataWay OTLP configuration. If your application configures its own exporter or uses a Collector, pass its configured meter provider via the `meterProvider` option in `TelemetryConfig`.
+- **Local DataKit.** Follow the [direct metrics setup](docs/sdk-setup.md#datakit-direct-writes).
 
 ## Beacon and OpenTelemetry
 
-### 1. Install GFeature and OpenTelemetry
+### Install the OpenTelemetry SDK
 
 In the same application, add the OpenTelemetry SDK, OTLP exporters and HTTP
-transport used by the example. GFeature sends its own metric deltas directly
-to DataKit. The OTLP exporters handle traces and other application metrics.
+transport used by the example. The OTLP exporters send metrics, traces and logs to the configured DataWay gateway.
 
 ```bash
 composer require open-telemetry/sdk open-telemetry/exporter-otlp php-http/guzzle7-adapter
@@ -136,68 +60,18 @@ composer require open-telemetry/sdk open-telemetry/exporter-otlp php-http/guzzle
 [OpenTelemetry PHP SDK](https://opentelemetry.io/docs/languages/php/sdk/)
 · [OTLP exporter dependencies](https://opentelemetry.io/docs/languages/php/exporters/#otlp)
 
-### 2. Configure DataKit and the PHP runtime
+### Configure the service
 
-In the target Guance workspace, open **Integrations → DataKit** for the
-installation command. On an existing DataKit host, edit its OpenTelemetry
-input configuration. With the default Linux installation, copy the sample
-only if an OpenTelemetry input is not already configured:
+For an agent sending to DataWay, apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance) before startup. Optionally set `OTEL_SERVICE_NAME` to identify the application. Enable the Composer OTel bootstrap in the same shell:
 
-```bash
-sudo cp /usr/local/datakit/conf.d/samples/opentelemetry.conf.sample \
-  /usr/local/datakit/conf.d/opentelemetry.conf
-```
-
-In that input, update the existing HTTP block to receive both signals:
-
-```toml
-[[inputs.opentelemetry]]
-  [inputs.opentelemetry.http]
-    http_status_ok = 200
-    trace_api = "/otel/v1/traces"
-    metric_api = "/otel/v1/metrics"
-```
-
-Restart DataKit on its host, then check connectivity from the PHP runtime's
-host or container:
-
-```bash
-sudo datakit service restart   # on the DataKit host
-curl -fsS http://127.0.0.1:9529/v1/ping
-```
-
-Use `127.0.0.1` when PHP and DataKit share a network namespace. Otherwise
-use DataKit's reachable private address in the ping and OTLP endpoint.
-[DataKit OpenTelemetry input](https://docs.guance.com/integrations/opentelemetry/)
-
-[Start the local mock](docs/sdk-setup.md#start-the-local-mock) for the example.
-Set its flag configuration and both OTLP exporters in the application shell:
-
-```bash
-export GFEATURE_ENDPOINT='<YOUR_LOCAL_MOCK_ORIGIN>'
-export GFEATURE_CLIENT_TOKEN=local-example
-export GFEATURE_PROJECT=demo
-export GFEATURE_ENVIRONMENT=development
-
+```sh
 export OTEL_PHP_AUTOLOAD_ENABLED=true
-export OTEL_SERVICE_NAME=gfeature-php-demo  # Optional. The APM example below filters by this name.
-export GFEATURE_METRICS_EXPORTER=datakit
-export GFEATURE_DATAKIT_METRICS_ENDPOINT=http://127.0.0.1:9529/v1/write/metric
-export OTEL_TRACES_EXPORTER=otlp
-export OTEL_METRICS_EXPORTER=otlp
-export OTEL_LOGS_EXPORTER=none
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:9529/otel
 ```
-
-`GFEATURE_ENDPOINT` points to the flag mock or your configuration service.
-`OTEL_EXPORTER_OTLP_ENDPOINT` points to DataKit. With `http/protobuf`, the
-exporter appends `/v1/traces` and `/v1/metrics` to the shared `/otel` base path.
 
 ### Read your first flag
 
-Save this as `demo.php` next to your application's `composer.json`. The OpenTelemetry SDK uses the `OTEL_*` settings
-above to initialize the OTLP trace and metric exporters before GFeature reads
+Save this as `read-flag.php` next to your application's `composer.json`. The OpenTelemetry SDK uses the `OTEL_*` settings
+above to initialize the OTLP exporters for traces, metrics and logs before GFeature reads
 the first flag.
 
 ```php
@@ -205,13 +79,21 @@ the first flag.
 
 use GFeature\Config;
 use GFeature\GFeatureProvider;
-use OpenFeature\implementation\flags\Attributes;
 use OpenFeature\implementation\flags\EvaluationContext;
 use OpenFeature\OpenFeatureAPI;
 use OpenTelemetry\API\Globals;
 
 // Composer loads the OpenTelemetry SDK when OTEL_PHP_AUTOLOAD_ENABLED=true.
 require_once __DIR__ . '/vendor/autoload.php';
+
+$flagKey = getenv('FLAG_KEY');
+$targetingKey = getenv('TARGETING_KEY');
+if ($flagKey === false || trim($flagKey) === '') {
+    throw new InvalidArgumentException('Set FLAG_KEY to your published Boolean flag key');
+}
+if ($targetingKey === false || trim($targetingKey) === '') {
+    throw new InvalidArgumentException('Set TARGETING_KEY to the current subject ID');
+}
 
 // Initialize the SDK's configured tracer and meter before creating GFeature.
 Globals::tracerProvider();
@@ -222,10 +104,13 @@ $api = OpenFeatureAPI::getInstance();
 try {
     $api->setProvider($provider);
     $details = $api->getClient()->getBooleanDetails(
-        'demo.enabled',
+        $flagKey,
         false,
-        new EvaluationContext('user-42', new Attributes(['plan' => 'pro'])),
+        new EvaluationContext($targetingKey),
     );
+    if ($details->getError() !== null) {
+        throw new RuntimeException((string) $details->getError()->getResolutionErrorMessage());
+    }
     printf(
         "%s / %s / %s\n",
         json_encode($details->getValue(), JSON_THROW_ON_ERROR),
@@ -237,24 +122,14 @@ try {
 }
 ```
 
-Run `php demo.php` from the application directory. The SDK flushes its exporters at process exit.
+Run `php read-flag.php` from the application directory. The SDK flushes its exporters at process exit.
 
 ### Verify the evaluation
 
-1. Confirm the output is `true / on / TARGETING_MATCH`.
-2. In Guance **APM → Traces**, select the last 15 minutes, filter by service
-   `gfeature-php-demo`, and open a `gfeature.evaluate` span. Check
-   `feature_flag.key=demo.enabled` and `feature_flag.result.variant=on`.
-3. In Guance **Metrics**, select the `gfeature` measurement and filter by
-   `gfeature_outcome=success`. Sum `gfeature.evaluations`
-   over the run and group by `feature_flag_result_variant`. One successful read
-   of the demo flag adds one to `on`. For latency, inspect
-   the number of timed reads in `gfeature.evaluation.duration_count` and their
-   total milliseconds in `gfeature.evaluation.duration_sum`.
+1. Check that the read completed without an evaluation error. Compare the returned value, variant and reason with the published rules for your subject. A successful Boolean result can be `false`.
+2. In Metrics, select `otel_service` and inspect `gfeature.evaluations` and `gfeature.evaluation.duration_count`. For delta data, sum points by outcome across the selected interval. Use per-series increases for cumulative data.
+3. In Logs, find `gfeature.evaluate` for the same service and flag. Match its trace and span IDs to the evaluation span in APM. Select an always-on sampler for this verification.
 
-If traces arrive but counts are missing, confirm the running service has
-`GFEATURE_METRICS_EXPORTER=datakit` and that its DataKit HTTP writer accepts
-`POST /v1/write/metric`. Close the GFeature provider before the process exits.
 
 ### Use Beacon to initialize OpenTelemetry
 
@@ -277,10 +152,10 @@ php /tmp/beacon-setup.php doctor --mode=project --project="$PWD" \
   --php-bin="$(command -v php)"
 ```
 
-Run the same demo with the `OTEL_*` settings above:
+Run the same read program after configuring the DataWay exporter:
 
 ```bash
-php demo.php
+php read-flag.php
 ```
 
 Composer initializes the shared OpenTelemetry SDK before GFeature. See
@@ -301,9 +176,9 @@ The instrumentation scope is `gfeature-php`. GFeature attaches
 `feature_flag.provider.name` to its metrics and spans. Your application
 sets the resource attribute `service.name`, for example via `OTEL_SERVICE_NAME`.
 
-| Signal | OTLP metrics and type | OTLP span or span event | Additional metric attributes |
+| Signal | OTLP metrics and type | Span, span event or log | Additional metric attributes |
 | --- | --- | --- | --- |
-| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span | All flag evaluation attributes listed below |
+| Flag evaluation | `gfeature.evaluations` counter, `gfeature.evaluation.duration` histogram (ms) | `gfeature.evaluate` span and correlated log | All flag evaluation attributes listed below |
 | Snapshot refresh | `gfeature.snapshot.refreshes` counter, `gfeature.snapshot.refresh.duration` histogram (ms) | `gfeature.snapshot.refresh` span | `gfeature.outcome` |
 | Center health check | `gfeature.center.health_checks` counter, `gfeature.center.health_check.duration` histogram (ms) | `gfeature.center.health_check` span | `gfeature.outcome` |
 | SSE connection | `gfeature.sse.connections` counter | `gfeature.sse.connect` span | `gfeature.outcome` |
@@ -316,17 +191,17 @@ For A/B reporting, repeated evaluations by the same user each increment
 `gfeature.tracking.events` by one with its tracking name and outcome. To count
 payments by group or sum revenue, pass the evaluated variant and payment
 value to your business analytics through the tracking handler.
-Call `$provider->track('checkout_completed', $context, 19.0, ['currency' => 'EUR'])`
+Call `$provider->track('<EVENT_NAME>', $context, $eventValue, $attributes)`
 to pass a payment value and attributes to the PHP handler.
 
 **Flag evaluation attributes** are present on both evaluation metrics and
 the `gfeature.evaluate` span when a resolution is recorded.
 
-| OTLP attributes | Example value |
+| OTLP attributes | Meaning |
 | --- | --- |
-| `feature_flag.key`, `gfeature.flag_key` | `demo.enabled` |
-| `feature_flag.result.variant` | `on`, or an empty string if no variant was returned |
-| `feature_flag.result.reason`, `gfeature.reason` | `TARGETING_MATCH` |
+| `feature_flag.key`, `gfeature.flag_key` | The requested `<FLAG_KEY>` |
+| `feature_flag.result.variant` | The returned variant key, or an empty string when unavailable |
+| `feature_flag.result.reason`, `gfeature.reason` | The reason reported for this evaluation |
 | `gfeature.outcome` | `success` or `error` |
 | `gfeature.error_code`, `error.type` | `FLAG_NOT_FOUND` on an applicable error, or an empty string on success |
 
@@ -335,10 +210,23 @@ common attributes. Their outcome is on the metrics. Failed operations set
 the span error status and record an exception.
 SSE events, hooks, and tracking calls contribute counters in PHP.
 
-The direct writer stores `gfeature.evaluations` in the `gfeature` measurement.
+The OTLP receiver stores `gfeature.evaluations` with its metric temporality.
 Group by `feature_flag_key` and `feature_flag_result_variant` for evaluation counts.
 Dotted attribute names become underscore-separated tags. Instrument names retain
 their dots, as in `gfeature.evaluation.duration_count`.
+
+## Local and remote evaluation
+
+Use the [connection settings](#connect-to-dataway) and the same Flag Key and targeting key for both modes.
+
+For a runnable example, save the [first flag example](#read-your-first-flag) as `read-flag.php` in your application. Install the telemetry dependencies and apply the [DataWay exporter settings](docs/sdk-setup.md#send-telemetry-to-guance), then run either mode.
+
+```sh
+GFEATURE_MODE=local_snapshot OTEL_PHP_AUTOLOAD_ENABLED=true php read-flag.php
+GFEATURE_MODE=remote_ofrep OTEL_PHP_AUTOLOAD_ENABLED=true php read-flag.php
+```
+
+A successful read prints the value, variant and reason for this subject. Both `true` and `false` are valid Boolean results.
 
 ## Evaluation modes and advanced configuration
 
@@ -386,7 +274,7 @@ the constructor and exposes `shutdown()`, `addEventListener()`, `track()`,
 Use a single evaluation to read the selected variant and its revision in either mode.
 
 ```php
-$result = $provider->resolveWithMetadata('demo.enabled', false, $context);
+$result = $provider->resolveWithMetadata('<FLAG_KEY>', false, $context);
 $revision = $result->metadata['gfeature.snapshot_revision'] ?? null;
 ```
 

@@ -17,6 +17,8 @@ use Throwable;
 final class Telemetry
 {
     public readonly bool $enabled;
+    public readonly bool $metricsConfigured;
+    private \OpenTelemetry\API\Logs\LoggerInterface $logs;
     /** @var array<non-empty-string, bool|float|int|string> */
     private array $base;
     private TracerInterface $tracer;
@@ -36,6 +38,7 @@ final class Telemetry
     {
         $telemetry = $config->telemetry ?? new TelemetryConfig();
         $this->enabled = !$telemetry->disabled;
+        $this->logs = Globals::loggerProvider()->getLogger('gfeature-php', Version::VERSION);
         $this->base = [
             'gfeature.project' => $config->project,
             'gfeature.environment' => $config->environment,
@@ -46,6 +49,7 @@ final class Telemetry
         $meterProvider = $telemetry->meterProvider ?? Globals::meterProvider();
         $this->tracer = $tracerProvider->getTracer('gfeature-php', Version::VERSION);
         $this->direct = $this->enabled ? DataKitMetrics::configured($config->logger) : null;
+        $this->metricsConfigured = $this->enabled && ($this->direct !== null || $telemetry->meterProvider !== null || self::datawayMetricsConfigured());
         $meter = $this->direct ?? $meterProvider->getMeter('gfeature-php', Version::VERSION);
         $this->evaluations = $meter->createCounter('gfeature.evaluations');
         $this->evaluationDuration = $meter->createHistogram('gfeature.evaluation.duration', 'ms');
@@ -57,6 +61,20 @@ final class Telemetry
         $this->sseEvents = $meter->createCounter('gfeature.sse.events');
         $this->hooks = $meter->createCounter('gfeature.hook.invocations');
         $this->tracking = $meter->createCounter('gfeature.tracking.events');
+    }
+
+    private static function datawayMetricsConfigured(): bool
+    {
+        $protocol = getenv('OTEL_EXPORTER_OTLP_METRICS_PROTOCOL') ?: getenv('OTEL_EXPORTER_OTLP_PROTOCOL');
+        if (strtolower((string) getenv('OTEL_SDK_DISABLED')) === 'true' || ($protocol && $protocol !== 'http/protobuf')) return false;
+        $exporter = getenv('OTEL_METRICS_EXPORTER') ?: 'otlp';
+        $endpoint = getenv('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT') ?: rtrim((string) getenv('OTEL_EXPORTER_OTLP_ENDPOINT'), '/') . '/v1/metrics';
+        $headers = getenv('OTEL_EXPORTER_OTLP_METRICS_HEADERS') ?: (string) getenv('OTEL_EXPORTER_OTLP_HEADERS');
+        $url = parse_url($endpoint);
+        return $exporter === 'otlp' && is_array($url) && in_array($url['scheme'] ?? '', ['http', 'https'], true)
+            && !empty($url['host']) && ($url['path'] ?? '') === '/otel/v1/metrics'
+            && preg_match('/(?:^|,)\s*x-token=[^,\s]+/i', $headers) === 1
+            && preg_match('/(?:^|,)\s*to-headless=true\s*(?:,|$)/i', $headers) === 1;
     }
 
     public function flushMetrics(): void
@@ -75,6 +93,9 @@ final class Telemetry
         $scope = $span->activate();
         try {
             $resolution = $operation();
+            return $resolution;
+        } finally {
+            $resolution ??= Resolution::error(null, 'GENERAL', 'evaluation failed');
             $result = $this->attributes($attributes + [
                 'gfeature.outcome' => $resolution->errorCode === '' ? 'success' : 'error',
                 'gfeature.reason' => $resolution->reason,
@@ -85,13 +106,13 @@ final class Telemetry
             ]);
             $this->evaluations->add(1, $result);
             $this->evaluationDuration->record((hrtime(true) - $started) / 1_000_000, $result);
+            $this->logs->logRecordBuilder()->setBody('gfeature.evaluate')
+                ->setSeverityNumber(\OpenTelemetry\API\Logs\Severity::INFO)->setAttributes($result)->emit();
             $span->setAttributes($result);
             if ($resolution->errorCode !== '') {
                 $span->setStatus(StatusCode::STATUS_ERROR, $resolution->errorMessage);
             }
 
-            return $resolution;
-        } finally {
             $scope->detach();
             $span->end();
         }

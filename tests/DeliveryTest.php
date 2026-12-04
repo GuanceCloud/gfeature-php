@@ -25,7 +25,7 @@ final class DeliveryTest extends TestCase
         $transport = new FakeHttpTransport();
         $transport->responses = [self::response($base)];
         $transport->streams = [str_repeat("data:\n", 1_025)];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'conformance',
             environment: 'test',
             endpoint: 'https://flags.example.test',
@@ -33,7 +33,7 @@ final class DeliveryTest extends TestCase
             httpTransport: $transport,
             disableSse: true,
             maxSseEventBytes: 1_024,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         try {
             $this->expectException(RuntimeException::class);
@@ -55,17 +55,17 @@ final class DeliveryTest extends TestCase
             self::assertTrue(true);
         }
 
-        $config = new Config(
+        $config = MetricsFixture::config(
             project: 'demo',
             environment: 'test',
             endpoint: 'https://flags.example.test',
             apiKey: 'super-secret-key',
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         );
         self::assertSame('[REDACTED]', $config->__debugInfo()['apiKey']);
 
         try {
-            new Config(project: '..', environment: 'test', endpoint: 'https://flags.example.test');
+            MetricsFixture::config(project: '..', environment: 'test', endpoint: 'https://flags.example.test');
             self::fail('expected InvalidArgumentException for dot segment');
         } catch (\InvalidArgumentException) {
             self::assertTrue(true);
@@ -97,7 +97,7 @@ final class DeliveryTest extends TestCase
             new HttpResponse(503, [], ''),
             self::response(self::revision($base, 2, 'snapshot-2', 2)),
         ];
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'conformance',
             environment: 'test',
             endpoint: 'https://flags.example.test',
@@ -108,7 +108,7 @@ final class DeliveryTest extends TestCase
             retryInitialMs: 10,
             retryMaxMs: 10,
             jitterRatio: 0,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         try {
             usleep(20_000);
@@ -133,11 +133,11 @@ final class DeliveryTest extends TestCase
         $cache = $cacheDir . '/conformance-test.json';
         file_put_contents($cache, (new Snapshot(Integrity::seal($snapshot)))->toJson());
         touch($cache, time() + 60);
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'conformance',
             environment: 'test',
             cacheDir: $cacheDir,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         ));
         try {
             $details = $provider->resolveIntegerValue('disabled', 99);
@@ -163,9 +163,9 @@ final class DeliveryTest extends TestCase
         $snapshot['generatedAt'] = '2000-01-01T00:00:00Z';
         $cache = $cacheDir . '/conformance-test.json';
         file_put_contents($cache, (new Snapshot(Integrity::seal($snapshot)))->toJson());
-        $provider = new GFeatureProvider(new Config(
+        $provider = new GFeatureProvider(MetricsFixture::config(
             project: 'conformance', environment: 'test', cacheDir: $cacheDir,
-            maxStaleMs: 1_000, telemetry: new TelemetryConfig(disabled: true),
+            maxStaleMs: 1_000, telemetry: MetricsFixture::telemetry(),
         ));
         try {
             $details = $provider->resolveIntegerValue('disabled', 99);
@@ -191,7 +191,7 @@ final class DeliveryTest extends TestCase
         ];
         $transport->streams = ["id: 2\nevent: snapshot\ndata: {\"revision\":2,\"etag\":\"snapshot-2\"}\n\n"];
         $cacheDir = sys_get_temp_dir() . '/gfeature-php-' . bin2hex(random_bytes(8));
-        $writerConfig = new Config(
+        $writerConfig = MetricsFixture::config(
             project: 'conformance',
             environment: 'test',
             endpoint: 'https://flags.example.test',
@@ -199,7 +199,7 @@ final class DeliveryTest extends TestCase
             cacheDir: $cacheDir,
             refreshIntervalMs: 3_600_000,
             jitterRatio: 0,
-            telemetry: new TelemetryConfig(disabled: true),
+            telemetry: MetricsFixture::telemetry(),
         );
         $provider = new GFeatureProvider($writerConfig);
         $changed = [];
@@ -226,7 +226,7 @@ final class DeliveryTest extends TestCase
         self::assertStringContainsString('immutable content', $stale[0]['message']);
         $provider->shutdown();
 
-        $cached = new GFeatureProvider(new Config('conformance', 'test', cacheDir: $writerConfig->cacheDir, telemetry: new TelemetryConfig(disabled: true)));
+        $cached = new GFeatureProvider(MetricsFixture::config('conformance', 'test', cacheDir: $writerConfig->cacheDir, telemetry: MetricsFixture::telemetry()));
         self::assertSame(ProviderState::STALE, $cached->diagnostics()->state);
         self::assertSame(SnapshotSource::CACHE, $cached->diagnostics()->snapshotSource);
         $removed = $cached->resolveBooleanValue('rollout', false, new EvaluationContext('user-3'));
@@ -258,9 +258,9 @@ final class DeliveryTest extends TestCase
             self::response($first),
             self::response($third),
         ];
-        $config = new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+        $config = MetricsFixture::config('conformance', 'test', endpoint: 'https://flags.example.test',
             httpTransport: $transport, refreshIntervalMs: 3_600_000, retryInitialMs: 60_000, retryMaxMs: 60_000,
-            cacheDir: $cacheDir, disableSse: true, telemetry: new TelemetryConfig(disabled: true));
+            cacheDir: $cacheDir, disableSse: true, telemetry: MetricsFixture::telemetry());
         $provider = new GFeatureProvider($config);
         try {
             self::assertRejectedRefresh($provider, '503');
@@ -295,9 +295,9 @@ final class DeliveryTest extends TestCase
         $transport = new FakeHttpTransport();
         $transport->responses = [self::response(self::revision($base, 1, 'snapshot-1', 1))];
         $transport->streams = [new RuntimeException('SSE endpoint returned HTTP 401', 401)];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', endpoint: 'https://flags.example.test',
             httpTransport: $transport, refreshIntervalMs: 3_600_000,
-            disableSse: true, telemetry: new TelemetryConfig(disabled: true)));
+            disableSse: true, telemetry: MetricsFixture::telemetry()));
         try {
             try {
                 $provider->consumeSseOnce();
@@ -316,9 +316,9 @@ final class DeliveryTest extends TestCase
         $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
         $transport = new FakeHttpTransport();
         $transport->responses = [self::response(self::revision($base, 1, 'snapshot-1', 1))];
-        $provider = new GFeatureProvider(new Config('conformance', 'test', endpoint: 'https://flags.example.test',
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', endpoint: 'https://flags.example.test',
             httpTransport: $transport, refreshIntervalMs: 3_600_000, retryInitialMs: 60_000, retryMaxMs: 60_000,
-            disableSse: true, telemetry: new TelemetryConfig(disabled: true)));
+            disableSse: true, telemetry: MetricsFixture::telemetry()));
         $transport->responses = [
             static function () use ($provider, $base): HttpResponse {
                 self::assertRejectedRefresh($provider, '403');

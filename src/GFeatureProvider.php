@@ -19,6 +19,7 @@ use Throwable;
 final class GFeatureProvider extends AbstractProvider
 {
     protected static string $NAME = 'gfeature';
+    private const METRICS_UNAVAILABLE = 'configure OpenTelemetry Metrics by passing TelemetryConfig(meterProvider: ...), configure the DataWay OTLP endpoint and headers, or select the DataKit metrics writer';
     private readonly Telemetry $telemetry;
     private readonly SnapshotRuntime $runtime;
     private readonly OfrepClient $ofrep;
@@ -43,6 +44,9 @@ final class GFeatureProvider extends AbstractProvider
     public function initialize(): void
     {
         try {
+            if (!$this->telemetry->metricsConfigured) {
+                throw new \RuntimeException(self::METRICS_UNAVAILABLE);
+            }
             if ($this->config->mode === Mode::REMOTE_OFREP && !$this->config->disableRemoteHealthCheck) {
                 $this->checkHealth();
             }
@@ -60,7 +64,7 @@ final class GFeatureProvider extends AbstractProvider
         $this->flushMetrics();
     }
 
-    /** Flush DataKit interval metrics from a long-running worker timer. */
+    /** Flush dedicated metrics from a long-running worker's one-second timer. */
     public function flushMetrics(): void
     {
         $this->telemetry->flushMetrics();

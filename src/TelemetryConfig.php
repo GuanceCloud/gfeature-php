@@ -13,6 +13,8 @@ final class TelemetryConfig
         public readonly bool $disabled = false,
         public readonly ?TracerProviderInterface $tracerProvider = null,
         public readonly ?MeterProviderInterface $meterProvider = null,
+        /** @var (\Closure(): list<string>)|null Deprecated compatibility option, ignored by the provider. */
+        public readonly ?\Closure $exportedPipelines = null,
     ) {
     }
 }

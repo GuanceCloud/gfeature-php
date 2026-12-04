@@ -89,7 +89,7 @@ final class DataKitMetrics
         $points = [];
         foreach ($batch as $series) {
             $name = $series['name'];
-            $point = ['measurement' => 'gfeature', 'tags' => $series['tags'], 'time' => $stamp];
+            $point = ['measurement' => 'otel_service', 'tags' => $series['tags'], 'time' => $stamp];
             if ($series['buckets'] === []) {
                 $points[] = $point + ['fields' => [$name => $series['sum']]];
                 continue;

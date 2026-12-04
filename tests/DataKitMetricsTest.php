@@ -42,7 +42,7 @@ final class DataKitMetricsTest extends TestCase
         foreach ($http->batches as $i => $batch) {
             self::assertSame($fixture['windows'][$i], $batch[0]['fields']['gfeature.evaluations']);
             foreach ($batch as $point) {
-                self::assertSame('gfeature', $point['measurement']);
+                self::assertSame('otel_service', $point['measurement']);
                 self::assertSame('blue', $point['tags']['feature_flag_result_variant']);
                 self::assertSame('delta', $point['tags']['__temporality']);
                 if (isset($point['tags']['le'])) $buckets[$point['tags']['le']] = $point['fields'][$name . '_bucket'];
