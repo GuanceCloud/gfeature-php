@@ -43,32 +43,40 @@ final class OfrepClient
         } catch (\Throwable $error) {
             return Resolution::error($defaultValue, $response->status === 404 ? 'FLAG_NOT_FOUND' : 'PARSE_ERROR', $error->getMessage());
         }
+        $failure = static function (string $code, string $message) use ($result, $flagKey, $defaultValue): Resolution {
+            $resolution = Resolution::error($defaultValue, $code, $message);
+            $version = $result['metadata']['gfeature.flag_version'] ?? null;
+            if (($result['key'] ?? null) === $flagKey && is_string($version)) {
+                $resolution->metadata['gfeature.flag_version'] = $version;
+            }
+            return $resolution;
+        };
         $errorCode = null;
         if (array_key_exists('errorCode', $result)) {
             if (!is_string($result['errorCode']) || $result['errorCode'] === '') {
-                return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation returned an invalid errorCode');
+                return $failure('PARSE_ERROR', 'remote evaluation returned an invalid errorCode');
             }
             $errorCode = $result['errorCode'];
         }
         if ($response->status < 200 || $response->status >= 300 || $errorCode !== null) {
             $details = $result['errorDetails'] ?? "remote evaluation returned HTTP {$response->status}";
             if (!is_string($details)) {
-                return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation returned invalid errorDetails');
+                return $failure('PARSE_ERROR', 'remote evaluation returned invalid errorDetails');
             }
-            return Resolution::error($defaultValue, $errorCode ?? 'GENERAL', $details);
+            return $failure($errorCode ?? 'GENERAL', $details);
         }
         if (($result['key'] ?? null) !== $flagKey) {
-            return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation returned an invalid flag key');
+            return $failure('PARSE_ERROR', 'remote evaluation returned an invalid flag key');
         }
         if (!array_key_exists('value', $result) && (isset($result['variant']) || !in_array($result['reason'] ?? '', ['', 'DEFAULT', 'UNKNOWN'], true))) {
-            return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation selected a result without a value');
+            return $failure('PARSE_ERROR', 'remote evaluation selected a result without a value');
         }
         if (array_key_exists('value', $result) && !SnapshotValidator::validJson($result['value'])) {
-            return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote value is not interoperable JSON');
+            return $failure('PARSE_ERROR', 'remote value is not interoperable JSON');
         }
         $metadataValue = $result['metadata'] ?? [];
         if (!is_array($metadataValue)) {
-            return Resolution::error($defaultValue, 'PARSE_ERROR', 'remote evaluation returned invalid metadata');
+            return $failure('PARSE_ERROR', 'remote evaluation returned invalid metadata');
         }
         $metadata = [];
         foreach ($metadataValue as $key => $value) {

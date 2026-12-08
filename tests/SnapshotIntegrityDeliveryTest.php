@@ -24,11 +24,16 @@ final class SnapshotIntegrityDeliveryTest extends TestCase
         $endpoint = 'https://flags.example.test';
         $liveCache = $directory . '/live';
         $config = self::config($liveCache, $endpoint, $transport);
-        $transport->responses = [new HttpResponse(200, [], $payload)];
+        $weakTag = 'W/"snapshot-5-server_snapshot"';
+        $transport->responses = [new HttpResponse(200, ['ETag' => $weakTag], $payload)];
         try {
             $live = new GFeatureProvider($config);
             try {
                 self::assertSame('紧凑', $live->resolveStringValue('layout', 'fallback')->getValue());
+
+                $transport->responses = [new HttpResponse(304, ['ETag' => $weakTag], '')];
+                $live->refresh();
+                self::assertSame('"snapshot-5-server_snapshot"', $transport->requests[1][2]['If-None-Match']);
 
                 $bare = json_decode($payload, true, flags: JSON_THROW_ON_ERROR);
                 $integrity = $bare['integrity'];

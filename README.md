@@ -7,7 +7,7 @@ Enable the PHP `mbstring` and `sodium` extensions. In your application directory
 
 ```sh
 composer config repositories.gfeature git https://github.com/GuanceCloud/gfeature-php.git
-composer require gfeature/openfeature-provider:0.6.0
+composer require gfeature/openfeature-provider:0.7.0
 ```
 
 For OTel export, enable the OpenTelemetry SDK through Composer autoload before registering

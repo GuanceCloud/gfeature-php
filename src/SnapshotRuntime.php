@@ -143,7 +143,7 @@ final class SnapshotRuntime
     }
 
     /** @param array<string, mixed> $context */
-    public function evaluate(string $flagKey, mixed $defaultValue, array $context): Resolution
+    public function evaluate(string $flagKey, mixed $defaultValue, array $context, ?Resolution $failure = null): Resolution
     {
         if (!$this->readyForEvaluation()) {
             return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
@@ -153,7 +153,9 @@ final class SnapshotRuntime
         } catch (\Throwable) {
             return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'snapshot cache invalidation is unavailable');
         }
-        $this->refreshIfDue();
+        if ($failure === null) {
+            $this->refreshIfDue();
+        }
         if ($this->empty) {
             return Resolution::error($defaultValue, 'FLAG_NOT_FOUND', 'snapshot view is empty');
         }
@@ -166,7 +168,10 @@ final class SnapshotRuntime
                 return Resolution::error($defaultValue, 'GENERAL', 'snapshot exceeded max stale duration');
             }
         }
-        $resolution = $this->snapshot->evaluate($flagKey, $defaultValue, $context);
+        $resolution = $failure ?? $this->snapshot->evaluate($flagKey, $defaultValue, $context)->checked($defaultValue);
+        if ($resolution->errorCode !== '') {
+            $this->snapshot->annotateFallback($flagKey, $resolution);
+        }
         if ($this->stale && $resolution->errorCode === '') {
             $resolution->reason = 'STALE';
         }
@@ -375,6 +380,11 @@ final class SnapshotRuntime
         $this->source = SnapshotSource::NONE;
     }
 
+    private static function tagForWeakComparison(string $tag): string
+    {
+        return preg_match('/\AW\/"[!\x23-\x7e\x80-\xff]*"\z/', $tag) === 1 ? substr($tag, 2) : $tag;
+    }
+
     private function fetchSnapshot(bool $emitEvents): void
     {
         $this->syncInvalidation();
@@ -393,7 +403,7 @@ final class SnapshotRuntime
             if ($current === null || $current->etag() === '') {
                 throw new RuntimeException('snapshot endpoint returned 304 without a current snapshot ETag');
             }
-            if ($responseEtag !== null && $responseEtag !== $current->etag()) {
+            if ($responseEtag !== null && self::tagForWeakComparison($responseEtag) !== self::tagForWeakComparison($current->etag())) {
                 throw new RuntimeException('304 response ETag does not match the conditional request');
             }
             $this->markRefreshSuccess($current->revision(), SnapshotSource::ENDPOINT, $emitEvents);
@@ -426,7 +436,7 @@ final class SnapshotRuntime
         $candidate = Snapshot::fromJson($response->body);
         $candidate->verifyDeliveredIntegrity($this->trustedKeys, $this->config->requireSignedSnapshots);
         $this->verifyScope($candidate);
-        if ($responseEtag !== null && $responseEtag !== $candidate->etag()) {
+        if ($responseEtag !== null && self::tagForWeakComparison($responseEtag) !== self::tagForWeakComparison($candidate->etag())) {
             throw new RuntimeException('snapshot response ETag does not match the signed document');
         }
         if ($candidate->revision() <= $this->emptyRevision) {

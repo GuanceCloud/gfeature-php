@@ -166,11 +166,12 @@ final class ProviderTest extends TestCase
             'type' => 'number',
             'enabled' => true,
             'offVariant' => 'value',
-            'variants' => ['value' => 1.5],
+            'variants' => ['value' => 1.5, 'safe' => 17],
         ];
         $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test', initialSnapshot: $snapshot, telemetry: MetricsFixture::telemetry()));
         $details = $provider->resolveIntegerValue('huge', 17);
 
+        self::assertSame('safe', $provider->resolveWithMetadata('huge', 17)->metadata['gfeature.fallback_variant']);
         self::assertSame(17, $details->getValue());
         self::assertNotNull($details->getError());
     }
@@ -232,6 +233,7 @@ final class ProviderTest extends TestCase
             new HttpResponse(200, ['content-type' => 'application/json'], '{"key":"remote","value":true,"variant":"on","reason":"TARGETING_MATCH","metadata":{"gfeature.snapshot_revision":7}}'),
             new HttpResponse(503, [], '{"errorCode":"GENERAL"}'),
             new HttpResponse(200, [], '{"key":"remote","value":false,"variant":"off","reason":"SPLIT"}'),
+            new HttpResponse(200, [], '{"key":"remote","variant":"on","reason":"SPLIT","metadata":{"gfeature.flag_version":"R5"}}'),
         ];
         $calls = 0;
         $provider = new GFeatureProvider(MetricsFixture::config(
@@ -258,9 +260,13 @@ final class ProviderTest extends TestCase
         self::assertSame('', $recovered->errorCode);
         self::assertArrayNotHasKey('gfeature.snapshot_revision', $recovered->metadata);
         self::assertArrayNotHasKey('gfeature.snapshot_revision', $failed->metadata);
-        self::assertCount(4, $transport->requests);
+        $missing = $provider->resolveWithMetadata('remote', false, $other);
+        self::assertSame('PARSE_ERROR', $missing->errorCode);
+        self::assertFalse($missing->value);
+        self::assertSame(['gfeature.flag_version' => 'R5'], $missing->metadata);
+        self::assertCount(5, $transport->requests);
         self::assertSame('token-1', $transport->requests[0][2]['X-Token']);
-        foreach (['user-1', 'user-2', 'user-2'] as $index => $subject) {
+        foreach (['user-1', 'user-2', 'user-2', 'user-2'] as $index => $subject) {
             [, , $headers, $body] = $transport->requests[$index + 1];
             self::assertSame($subject, json_decode($body, true, flags: JSON_THROW_ON_ERROR)['context']['targetingKey']);
             self::assertSame('token-' . ($index + 2), $headers['X-Token']);

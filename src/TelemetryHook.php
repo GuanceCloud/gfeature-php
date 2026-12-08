@@ -36,6 +36,7 @@ final class TelemetryHook implements Hook
 
     public function finally(HookContext $context, HookHints $hints): void
     {
+        if ($hints instanceof DecisionRead) $hints->observe($this->telemetry);
         $this->telemetry->recordHook('finally', $context->getFlagKey());
     }
 

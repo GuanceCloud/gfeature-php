@@ -209,6 +209,21 @@ final class Snapshot
         return Evaluator::evaluate($this->data, $flagKey, $defaultValue, $context, $now);
     }
 
+    public function annotateFallback(string $flagKey, Resolution $result): void
+    {
+        $flag = $this->data['flags'][$flagKey] ?? null;
+        if ($result->errorCode !== '' && is_array($flag)) {
+            $version = $flag['metadata']['gfeature.flag_version'] ?? null;
+            if (is_string($version)) {
+                $result->metadata['gfeature.flag_version'] = $version;
+            }
+            $matches = array_keys(array_filter($flag['variants'], static fn ($value) => Evaluator::jsonEqual($value, $result->value)));
+            if (count($matches) === 1) {
+                $result->metadata['gfeature.fallback_variant'] = (string) $matches[0];
+            }
+        }
+    }
+
     /** @throws JsonException */
     public function toJson(): string
     {

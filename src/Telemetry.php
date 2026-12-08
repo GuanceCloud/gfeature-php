@@ -88,20 +88,21 @@ final class Telemetry
         $this->direct?->flush();
     }
 
-    public function evaluation(string $flagKey, callable $operation): Resolution
+    public function evaluation(string $flagKey, callable $operation, mixed $defaultValue = null, ?int $started = null): Resolution
     {
-        if (!$this->enabled) {
+        if (!$this->enabled || ($started === null && DecisionRead::current($flagKey) !== null)) {
             return $operation();
         }
         $attributes = $this->attributes(['gfeature.flag_key' => $flagKey, 'feature_flag.key' => $flagKey]);
-        $started = hrtime(true);
-        $span = $this->tracer->spanBuilder('gfeature.evaluate')->setAttributes($attributes)->startSpan();
+        $started ??= hrtime(true);
+        $startTime = (int) (microtime(true) * 1_000_000_000) - (hrtime(true) - $started);
+        $span = $this->tracer->spanBuilder('gfeature.evaluate')->setStartTimestamp($startTime)->setAttributes($attributes)->startSpan();
         $scope = $span->activate();
         try {
             $resolution = $operation();
             return $resolution;
         } finally {
-            $resolution ??= Resolution::error(null, 'GENERAL', 'evaluation failed');
+            $resolution ??= Resolution::error($defaultValue, 'GENERAL', 'evaluation failed');
             $result = $this->attributes($attributes + [
                 'gfeature.outcome' => $resolution->errorCode === '' ? 'success' : 'error',
                 'gfeature.reason' => $resolution->reason,
@@ -110,8 +111,20 @@ final class Telemetry
                 'feature_flag.result.variant' => $resolution->variant ?? '',
                 'error.type' => $resolution->errorCode,
             ]);
+            if ($resolution->errorCode !== '') {
+                if (is_bool($resolution->value)) {
+                    $result['gfeature.fallback_boolean'] = $resolution->value;
+                }
+                $fallback = $resolution->metadata['gfeature.fallback_variant'] ?? null;
+                if (is_string($fallback)) {
+                    $result['gfeature.fallback_variant'] = $fallback;
+                }
+            }
             $metricAttrs = $result;
             foreach ($resolution->metadata as $key => $value) {
+                if ($resolution->errorCode !== '' && $key === 'gfeature.fallback_variant') {
+                    continue;
+                }
                 $name = self::metadataName((string) $key);
                 $result[$name] = $value;
                 if (isset($this->metricKeys[$key]) && (!is_string($value) || strlen($value) <= 512)) {

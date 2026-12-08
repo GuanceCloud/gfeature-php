@@ -72,27 +72,27 @@ final class GFeatureProvider extends AbstractProvider
 
     public function resolveBooleanValue(string $flagKey, bool $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
+        return $this->details($flagKey, $this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveStringValue(string $flagKey, string $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
+        return $this->details($flagKey, $this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveIntegerValue(string $flagKey, int $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
+        return $this->details($flagKey, $this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveFloatValue(string $flagKey, float $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
+        return $this->details($flagKey, $this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function resolveObjectValue(string $flagKey, array $defaultValue, ?EvaluationContext $context = null): ResolutionDetails
     {
-        return $this->details($this->resolveWithMetadata($flagKey, $defaultValue, $context));
+        return $this->details($flagKey, $this->resolveWithMetadata($flagKey, $defaultValue, $context));
     }
 
     public function refresh(): void
@@ -183,47 +183,22 @@ final class GFeatureProvider extends AbstractProvider
             try {
                 $normalized = self::context($context);
             } catch (Throwable $error) {
-                return Resolution::error($defaultValue, 'INVALID_CONTEXT', $error->getMessage());
+                $failure = Resolution::error($defaultValue, 'INVALID_CONTEXT', $error->getMessage());
+                if ($this->config->mode !== Mode::REMOTE_OFREP) {
+                    $this->runtime->evaluate($flagKey, $defaultValue, [], $failure);
+                }
+                return $failure;
             }
             if (!$this->runtime->readyForEvaluation()) {
                 return Resolution::error($defaultValue, 'PROVIDER_NOT_READY', 'provider is not initialized');
             }
-            $resolution = $this->config->mode === Mode::REMOTE_OFREP
-                ? $this->ofrep->evaluate($flagKey, $defaultValue, $normalized)
+            return $this->config->mode === Mode::REMOTE_OFREP
+                ? $this->ofrep->evaluate($flagKey, $defaultValue, $normalized)->checked($defaultValue)
                 : $this->runtime->evaluate($flagKey, $defaultValue, $normalized);
-
-            return self::checkedResolution($resolution, $defaultValue);
-        });
+        }, $defaultValue);
     }
 
-    private static function checkedResolution(Resolution $resolution, mixed $defaultValue): Resolution
-    {
-        if ($resolution->errorCode !== '') {
-            return $resolution;
-        }
-        $value = $resolution->value;
-        $mismatch = match (true) {
-            is_bool($defaultValue) && !is_bool($value) => 'resolved value is not boolean',
-            is_string($defaultValue) && !is_string($value) => 'resolved value is not string',
-            is_array($defaultValue) && !is_array($value) => 'resolved value is not an object',
-            is_float($defaultValue) && !self::runtimeNumber($value) => 'resolved value is not a number',
-            is_int($defaultValue) && (!self::runtimeNumber($value) || floor((float) $value) !== (float) $value) => 'resolved value is not an integer',
-            is_int($defaultValue) && is_float($value) && (float) (int) $value !== $value => 'resolved integer is out of range',
-            default => null,
-        };
-        if ($mismatch !== null) {
-            return Resolution::error($defaultValue, 'TYPE_MISMATCH', $mismatch);
-        }
-        if (is_float($defaultValue)) {
-            $resolution->value = (float) $value;
-        } elseif (is_int($defaultValue)) {
-            $resolution->value = (int) $value;
-        }
-
-        return $resolution;
-    }
-
-    private function details(Resolution $resolution): ResolutionDetails
+    private function details(string $key, Resolution $resolution): ResolutionDetails
     {
         $builder = (new ResolutionDetailsBuilder())->withValue($resolution->value)->withReason($resolution->reason);
         if ($resolution->variant !== null) {
@@ -233,7 +208,9 @@ final class GFeatureProvider extends AbstractProvider
             $builder->withError(new ResolutionError(self::errorCode($resolution->errorCode), $resolution->errorMessage));
         }
 
-        return $builder->build();
+        $details = $builder->build();
+        DecisionRead::current($key)?->candidate($this->telemetry, $details, $resolution);
+        return $details;
     }
 
     /** @return array<string, mixed> */
@@ -312,10 +289,7 @@ final class GFeatureProvider extends AbstractProvider
         --$remaining;
     }
 
-    private static function runtimeNumber(mixed $value): bool
-    {
-        return (is_int($value) || is_float($value)) && is_finite((float) $value);
-    }
+
 
     private static function errorCode(string $value): ErrorCode
     {
