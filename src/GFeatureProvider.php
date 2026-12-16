@@ -125,7 +125,10 @@ final class GFeatureProvider extends AbstractProvider
         return $this->runtime->diagnostics();
     }
 
-    /** @param array<string, string> $keys */
+    /**
+     * @deprecated Always throws. Signing keys are unsupported for checksum-only delivery.
+     * @param array<string, string> $keys
+     */
     public function updateTrustedSigningKeys(array $keys): void
     {
         $this->runtime->updateTrustedSigningKeys($keys);

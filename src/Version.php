@@ -6,7 +6,7 @@ namespace GFeature;
 
 final class Version
 {
-    public const VERSION = '0.8.0';
+    public const VERSION = '1.0.0';
     public const SNAPSHOT_SCHEMA = 1;
     public const EVALUATOR = 1;
 }

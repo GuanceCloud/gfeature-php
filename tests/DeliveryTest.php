@@ -241,6 +241,78 @@ final class DeliveryTest extends TestCase
         rmdir($cacheDir);
     }
 
+    public function testReadyAfterRefreshError(): void
+    {
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $full = self::response(self::revision($base, 5, 'snapshot-5', 5));
+        $empty = new HttpResponse(404, [], '{"errorCode":"VIEW_EMPTY","metadata":{"revision":2}}');
+        $laterEmpty = new HttpResponse(404, [], '{"errorCode":"VIEW_EMPTY","metadata":{"revision":6}}');
+        foreach ([[$empty, 503, $empty, 2], [$empty, 503, $full, 5], [$full, 403, $full, 5], [$full, 403, $laterEmpty, 6]] as [$initial, $status, $recovery, $revision]) {
+            $transport = new FakeHttpTransport();
+            $transport->responses = [$initial, new HttpResponse($status, [], ''), $recovery, $recovery];
+            $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test',
+                endpoint: 'https://flags.example.test', httpTransport: $transport, refreshIntervalMs: 3_600_000,
+                disableSse: true));
+            $events = [];
+            foreach ([ProviderEvent::ERROR, ProviderEvent::READY] as $event) {
+                $provider->addEventListener($event, function () use (&$events, $event): void { $events[] = $event; });
+            }
+            try {
+                self::assertRejectedRefresh($provider, (string) $status);
+                self::assertSame(ProviderState::NOT_READY, $provider->diagnostics()->state);
+                $provider->refresh();
+                $provider->refresh();
+                self::assertSame([ProviderEvent::ERROR, ProviderEvent::READY], $events);
+                self::assertSame(ProviderState::READY, $provider->diagnostics()->state);
+                self::assertSame($revision, $provider->diagnostics()->revision);
+                self::assertSame($recovery === $full ? 5 : 99, $provider->resolveIntegerValue('disabled', 99)->getValue());
+            } finally {
+                $provider->shutdown();
+            }
+        }
+    }
+
+    public function testEmptyViewRecoveryEmitsAddedFlagsAndRejectsOlderEmptyResponses(): void
+    {
+        $base = ConformanceTest::json('/testdata/evaluator-v1/vectors.json')['snapshot'];
+        $fourth = self::revision($base, 4, 'snapshot-4', 4);
+        $keys = array_keys($fourth['flags']);
+        sort($keys, SORT_STRING);
+        $empty = static fn (int $revision) => new HttpResponse(404, [], json_encode([
+            'errorCode' => 'VIEW_EMPTY', 'metadata' => ['revision' => $revision],
+        ], JSON_THROW_ON_ERROR));
+        $transport = new FakeHttpTransport();
+        $transport->responses = [
+            $empty(2), $empty(2), self::response($fourth), self::response($fourth),
+            $empty(1), $empty(3), $empty(4), self::response(self::revision($base, 3, 'snapshot-3', 3)), $empty(5),
+        ];
+        $provider = new GFeatureProvider(MetricsFixture::config('conformance', 'test',
+            endpoint: 'https://flags.example.test', httpTransport: $transport, refreshIntervalMs: 3_600_000,
+            disableSse: true, telemetry: MetricsFixture::telemetry()));
+        $changed = [];
+        $provider->addEventListener(ProviderEvent::CONFIGURATION_CHANGED, function (array $event) use (&$changed): void {
+            $changed[] = $event;
+        });
+        try {
+            $provider->refresh();
+            self::assertSame(2, $provider->diagnostics()->revision);
+            $provider->refresh();
+            $provider->refresh();
+            self::assertSame([['flagsChanged' => $keys, 'revision' => 4]], $changed);
+            foreach ([1, 3, 4] as $revision) {
+                self::assertRejectedRefresh($provider, 'VIEW_EMPTY');
+                self::assertSame(4, $provider->diagnostics()->revision);
+                self::assertSame(4, $provider->resolveIntegerValue('disabled', 99)->getValue());
+            }
+            self::assertRejectedRefresh($provider, 'regressed');
+            self::assertCount(1, $changed);
+            $provider->refresh();
+            self::assertSame(['flagsChanged' => $keys, 'revision' => 5], $changed[1]);
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
     public function testDeniedAndEmptySnapshotsDoNotRestoreOldCache(): void
     {
         $cacheDir = sys_get_temp_dir() . '/gfeature-php-invalidation-' . bin2hex(random_bytes(8));

@@ -12,8 +12,9 @@ final class Config
     public readonly string $cacheDir;
 
     /**
-     * @param array<string, mixed>|string|Snapshot|null $initialSnapshot Signed snapshots should use raw JSON or Snapshot.
-     * @param array<string, string> $trustedSigningKeys Raw 32-byte Ed25519 public keys.
+     * @param array<string, mixed>|string|Snapshot|null $initialSnapshot Use raw JSON or Snapshot to preserve checksummed JSON types.
+     * @param array<string, string> $trustedSigningKeys Deprecated. Leave empty for checksum-only delivery.
+     * @param bool $requireSignedSnapshots Deprecated. Only false is accepted.
      * @param callable(): string|null $tokenSource
      * @param callable(TrackingEvent): void|null $trackingHandler
      */

@@ -23,6 +23,8 @@ final class SnapshotRuntime
     private ?DateTimeImmutable $lastRefreshAt = null;
     private SnapshotSource $source = SnapshotSource::NONE;
     private bool $stale = false;
+    // An Error without a snapshot also needs Ready on recovery, even if SSE replaces lastError.
+    private bool $refreshError = false;
     private bool $initialized = false;
     private bool $closed = false;
     private bool $stopping = false;
@@ -192,7 +194,7 @@ final class SnapshotRuntime
         $state = match (true) {
             $this->stopping => ProviderState::STOPPING,
             $this->initialized && $this->stale => ProviderState::STALE,
-            $this->initialized => ProviderState::READY,
+            $this->initialized && !$this->refreshError => ProviderState::READY,
             default => ProviderState::NOT_READY,
         };
 
@@ -411,7 +413,10 @@ final class SnapshotRuntime
         }
         if ($response->status !== 200) {
             $revision = $response->status === 404 ? self::emptyViewRevision($response) : null;
-            if ($revision !== null && $revision >= $this->emptyRevision && ($current === null || $revision > $current->revision())) {
+            if ($revision !== null) {
+                if ($revision < $this->emptyRevision || ($current !== null && $revision <= $current->revision())) {
+                    throw new RuntimeException('VIEW_EMPTY revision is older than or conflicts with an applied revision');
+                }
                 $changed = !$this->empty || $revision !== $this->emptyRevision;
                 $this->emptyRevision = $revision;
                 if ($changed) {
@@ -437,7 +442,7 @@ final class SnapshotRuntime
         $candidate->verifyDeliveredIntegrity($this->trustedKeys, $this->config->requireSignedSnapshots);
         $this->verifyScope($candidate);
         if ($responseEtag !== null && self::tagForWeakComparison($responseEtag) !== self::tagForWeakComparison($candidate->etag())) {
-            throw new RuntimeException('snapshot response ETag does not match the signed document');
+            throw new RuntimeException('snapshot response ETag does not match the snapshot document');
         }
         if ($candidate->revision() <= $this->emptyRevision) {
             throw new RuntimeException('snapshot revision is at or below the empty-view revision');
@@ -453,19 +458,16 @@ final class SnapshotRuntime
         if ($generation !== $this->generation) {
             throw new RuntimeException('snapshot response was superseded by invalidation');
         }
+        $wasEmpty = $this->empty;
         $this->empty = false;
-        ++$this->generation;
-        $wasStale = $this->stale;
         $this->snapshot = $candidate;
         $this->loadedAt = self::now();
-        $this->lastRefreshAt = self::now();
-        $this->stale = false;
-        $this->source = SnapshotSource::ENDPOINT;
-        $this->clearError('refresh');
-        if ($emitEvents && $wasStale) {
-            ($this->events->ready)($candidate->revision());
-        }
-        if ($emitEvents && $current !== null && $current->revision() !== $candidate->revision()) {
+        $this->markRefreshSuccess($candidate->revision(), SnapshotSource::ENDPOINT, $emitEvents, $wasEmpty);
+        if ($emitEvents && $wasEmpty) {
+            $added = array_map('strval', array_keys($candidate->data()['flags']));
+            sort($added, SORT_STRING);
+            ($this->events->changed)($added, $candidate->revision());
+        } elseif ($emitEvents && $current !== null && $current->revision() !== $candidate->revision()) {
             ($this->events->changed)(Revision::changedFlags($current, $candidate), $candidate->revision());
         }
         try {
@@ -489,15 +491,16 @@ final class SnapshotRuntime
             && $revision > 0 && $revision <= 9007199254740991 ? $revision : null;
     }
 
-    private function markRefreshSuccess(int $revision, SnapshotSource $source, bool $emitEvents): void
+    private function markRefreshSuccess(int $revision, SnapshotSource $source, bool $emitEvents, bool $wasEmpty = false): void
     {
         ++$this->generation;
-        $wasStale = $this->stale;
+        $notify = $this->stale || $this->refreshError || $wasEmpty;
+        $this->refreshError = false;
         $this->lastRefreshAt = self::now();
         $this->stale = false;
         $this->source = $source;
         $this->clearError('refresh');
-        if ($emitEvents && $wasStale) {
+        if ($emitEvents && $notify) {
             ($this->events->ready)($revision);
         }
     }
@@ -528,6 +531,7 @@ final class SnapshotRuntime
         if ($emitEvents && $hadSnapshot && !$wasStale) {
             ($this->events->stale)($error->getMessage());
         } elseif ($emitEvents && !$hadSnapshot) {
+            $this->refreshError = true;
             ($this->events->error)($error->getMessage());
         }
     }
